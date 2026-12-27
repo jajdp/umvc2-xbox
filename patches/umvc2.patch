@@ -1,0 +1,937 @@
+diff --git a/ports/port/dc/dc_image.c b/ports/port/dc/dc_image.c
+index 93f29be..0aa12c5 100644
+--- a/ports/port/dc/dc_image.c
++++ b/ports/port/dc/dc_image.c
+@@ -820,7 +820,7 @@ DC_OTHER* dc_other_open(const char* path) {
+     uint8_t vol[SECTOR];
+     uint32_t lba, bytes, n;
+     DC_OTHER* o;
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(MVC2_X32)
+     const char* back = strrchr(path, '\\');
+     if (back != NULL && (slash == NULL || back > slash)) {
+         slash = back;
+diff --git a/ports/port/include/port_menu.h b/ports/port/include/port_menu.h
+index ee51998..b8dde2c 100644
+--- a/ports/port/include/port_menu.h
++++ b/ports/port/include/port_menu.h
+@@ -41,6 +41,8 @@ int nav_pill(int pill, int action);
+ /* Integration with the local Dreamcast menu. */
+ const MenuNav *host_navigation(void);
+ int host_two_controllers(void);
++int host_netplay(void);     /* 0 in a build without it: ONLINE MODE is dim */
++int host_console(void);     /* 1 on a console, with no desktop to return to */
+ unsigned host_vote_pads(void);
+ void host_return_rules(void);
+ void host_menu_return_rules(int rules);   /* the menu's next opening: the mode's page, on that rule set */
+diff --git a/ports/port/naomi/naomi_board.c b/ports/port/naomi/naomi_board.c
+index 8b59638..1ab5e97 100644
+--- a/ports/port/naomi/naomi_board.c
++++ b/ports/port/naomi/naomi_board.c
+@@ -18,6 +18,9 @@
+ #define MAP_FIXED_NOREPLACE 0x100000    /* an older kernel takes it as a hint, checked below */
+ #endif
+ #endif
++#ifdef MVC2_X32
++#include "../x64/sys64.h"
++#endif
+ #ifdef __PSP__
+ #include <pspthreadman.h>
+ #endif
+@@ -246,6 +249,8 @@ int naomi_map_ram(void) {
+         return 0;
+     }
+     return 1;
++#elif defined(MVC2_X32)
++    return sys64_map_ram(NAOMI_RAM_BASE, NAOMI_RAM_SIZE);
+ #else
+     return 0;
+ #endif
+diff --git a/ports/port/naomi/naomi_state.c b/ports/port/naomi/naomi_state.c
+index 3aa34b7..9499fbe 100644
+--- a/ports/port/naomi/naomi_state.c
++++ b/ports/port/naomi/naomi_state.c
+@@ -675,7 +675,9 @@ uint32_t state_hash(const STATE* s) {
+ }
+ 
+ /* the executable's place in memory, which ASLR moves from one run to the next */
+-#if !defined(_WIN32)
++#if defined(MVC2_X32)
++#include "../x64/sys64.h"
++#elif !defined(_WIN32)
+ extern char __executable_start[], _end[];
+ #endif
+ 
+@@ -686,6 +688,11 @@ static void image_span(uintptr_t* lo, uintptr_t* hi) {
+     const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)(base + (uintptr_t)dos->e_lfanew);
+     *lo = base;
+     *hi = base + nt->OptionalHeader.SizeOfImage;
++#elif defined(MVC2_X32)
++    uint32_t l, h;
++    sys64_image_span(&l, &h);
++    *lo = l;
++    *hi = h;
+ #else
+     *lo = (uintptr_t)__executable_start;
+     *hi = (uintptr_t)_end;
+diff --git a/ports/port/render/rd_gpu.c b/ports/port/render/rd_gpu.c
+index b200960..a9224b3 100644
+--- a/ports/port/render/rd_gpu.c
++++ b/ports/port/render/rd_gpu.c
+@@ -13,9 +13,20 @@
+ #include "rd.h"
+ #include "rd_gpu.h"
+ #include "rd_gpu_shaders.h"
++#ifdef MVC2_X32
++#include "rd_gpu_dxil.h"      /* the same in DXIL, made when the 64-bit build is */
++#endif
+ #include "rd_list.h"
+ #include "rd_texel.h"
+ 
++/* the 64-bit build's game side writes into a copy of a transfer buffer (port/x64/glue_sdl.c): how much of it is used */
++#ifdef MVC2_X32
++#include "../x64/sys64.h"
++#define GPU_USED(buffer, bytes) sys64_gpu_used(buffer, bytes)
++#else
++#define GPU_USED(buffer, bytes)
++#endif
++
+ #if defined(__GNUC__) && defined(__i386__)
+ #pragma GCC target("sse2", "fpmath=sse")
+ #endif
+@@ -120,6 +131,15 @@ static SDL_GPUTexture* out_tex;
+ static SDL_GPUShader *full_vs, *resolve_ps;
+ static SDL_GPUGraphicsPipeline* resolve_pipe;
+ static uint32_t tb_size;
++#ifdef MVC2_X32
++/* A console's GPU has a frame's time and no more, and peeling a screen full of flashes at 3 times can take a Series S
++   two frames. So on auto a frame with more to peel than the console's budget, and a second of them after it, are drawn
++   at LIGHT times, to their own targets, and filtered up to the window. What's drawn decides it, not the clock */
++#define LIGHT 2
++#define LIGHT_FRAMES 60
++static double peel_work;        /* the frame's: at each place, its layers times its fragments; in screens */
++static int want_auto, light_left, light_now;
++#endif
+ /* the layers a frame needs (rd_gpu_count.hlsl): each pixel's translucent fragments counted, the most found, and the
+    peeling's draws made from it, so that the layers past it draw nothing. MVC2_GPUCOUNT=0, or a device without
+    compute, draws them all */
+@@ -166,8 +186,10 @@ static SDL_GPUTexture* make_texture(SDL_GPUTextureFormat format, int w, int h, i
+     return SDL_CreateGPUTexture(dev, &ci);
+ }
+ 
+-/* the frame's texels to upload, all in one staging buffer: each level at a multiple of 512 bytes */
++/* the frame's texels to upload, all in one staging buffer: each level at a multiple of 512 bytes and its rows of 256, as
++   Direct3D 12 copies them; for others SDL makes a buffer an upload, 0.1 ms each on an Xbox */
+ #define STAGE_ALIGN 512u
++#define ROW_ALIGN 256u
+ static PENDING* pending;
+ static int npending, maxpending;
+ static SDL_GPUTransferBuffer* stage;
+@@ -177,10 +199,16 @@ static int texel_bytes(const RD_TEXTURE* t) {
+     return t->format == RD_PAL4 || t->format == RD_PAL8 ? 1 : 4;
+ }
+ 
++static uint32_t row_bytes(const RD_TEXTURE* t, int k) {
++    int w = t->width >> k;
++    w = w < 1 ? 1 : w;
++    return ((uint32_t)(w * texel_bytes(t)) + ROW_ALIGN - 1) & ~(ROW_ALIGN - 1);
++}
++
+ static uint32_t level_bytes(const RD_TEXTURE* t, int k) {
+-    int w = t->width >> k, h = t->height >> k;
+-    w = w < 1 ? 1 : w, h = h < 1 ? 1 : h;
+-    return ((uint32_t)(w * h * texel_bytes(t)) + STAGE_ALIGN - 1) & ~(STAGE_ALIGN - 1);
++    int h = t->height >> k;
++    h = h < 1 ? 1 : h;
++    return (row_bytes(t, k) * (uint32_t)h + STAGE_ALIGN - 1) & ~(STAGE_ALIGN - 1);
+ }
+ 
+ static void add_pending(SDL_GPUTexture* g, const RD_TEXTURE* t) {
+@@ -230,15 +258,18 @@ static void upload_pending(SDL_GPUCopyPass* copy, const uint32_t* pal) {
+         const RD_TEXTURE* t = pending[i].t;
+         uint32_t at = pending[i].at;
+         for (k = 0; k <= t->levels; k++) {
+-            int w = t->width >> k, h = t->height >> k, n, j;
++            int w = t->width >> k, h = t->height >> k, x, y;
+             const void* d = k == 0 ? t->texels : t->mip[k];
+-            w = w < 1 ? 1 : w, h = h < 1 ? 1 : h, n = w * h;
+-            if (texel_bytes(t) == 1) {
+-                memcpy(p + at, d, (size_t)n);
+-            } else {
+-                uint32_t* px = (uint32_t*)(p + at);
+-                for (j = 0; j < n; j++) {
+-                    px[j] = argb16_to_rgba(t->format, ((const uint16_t*)d)[j]);
++            w = w < 1 ? 1 : w, h = h < 1 ? 1 : h;
++            for (y = 0; y < h; y++) {
++                uint8_t* row = p + at + (uint32_t)y * row_bytes(t, k);
++                if (texel_bytes(t) == 1) {
++                    memcpy(row, (const uint8_t*)d + y * w, (size_t)w);
++                } else {
++                    uint32_t* px = (uint32_t*)row;
++                    for (x = 0; x < w; x++) {
++                        px[x] = argb16_to_rgba(t->format, ((const uint16_t*)d)[y * w + x]);
++                    }
+                 }
+             }
+             at += level_bytes(t, k);
+@@ -250,6 +281,7 @@ static void upload_pending(SDL_GPUCopyPass* copy, const uint32_t* pal) {
+             px[i] = argb_to_rgba(pal[i]);
+         }
+     }
++    GPU_USED(stage, stage_used);
+     SDL_UnmapGPUTransferBuffer(dev, stage);
+     for (i = 0; i < npending; i++) {
+         const RD_TEXTURE* t = pending[i].t;
+@@ -261,6 +293,7 @@ static void upload_pending(SDL_GPUCopyPass* copy, const uint32_t* pal) {
+             w = w < 1 ? 1 : w, h = h < 1 ? 1 : h;
+             memset(&src, 0, sizeof src);
+             src.transfer_buffer = stage, src.offset = at;
++            src.pixels_per_row = row_bytes(t, k) / (uint32_t)texel_bytes(t), src.rows_per_layer = (Uint32)h;
+             memset(&dst, 0, sizeof dst);
+             dst.texture = pending[i].g;
+             dst.mip_level = (Uint32)k;
+@@ -552,6 +585,31 @@ static SDL_GPUGraphicsPipeline* pipeline(int kind, int a, int b) {
+     return *slot;
+ }
+ 
++#ifdef MVC2_X32
++/* the Xbox's driver compiles the shaders again for these five alone, over a second each, and has the rest from them: a
++   thread each */
++static const unsigned char apart[5][3] = {
++    { P_BACKGROUND, 0, 0 }, { P_KEY, 0, 0 }, { P_PUNCH, 0, 0 }, { P_PUNCH, 0, 4 }, { P_FILL, 0, 0 }
++};
++
++static int SDLCALL make_apart(void* p) {
++    const unsigned char* k = p;
++    pipeline(k[0], k[1], k[2]);
++    return 0;
++}
++
++static void pipelines_apart(void) {
++    SDL_Thread* t[5];
++    int i, n = stencil_on ? 5 : 4;
++    for (i = 0; i < n; i++) {
++        t[i] = SDL_CreateThread(make_apart, "pipeline", (void*)apart[i]);
++    }
++    for (i = 0; i < n; i++) {
++        SDL_WaitThread(t[i], NULL);
++    }
++}
++#endif
++
+ static SDL_GPUShader* shader(const unsigned char* code, size_t size, SDL_GPUShaderFormat format, const char* entry,
+                              SDL_GPUShaderStage stage, int samplers, int uniforms) {
+     SDL_GPUShaderCreateInfo ci;
+@@ -635,6 +693,28 @@ static int make_targets(float n) {
+            key_o[1] != NULL && depth_tex != NULL;
+ }
+ 
++#ifdef MVC2_X32
++/* the targets in use for the other ones: the light frames' or the usual */
++static void swap_targets(void) {
++    static struct {
++        SDL_GPUTexture* tex[8];
++        int w, h;
++        float scale;
++    } other = { { NULL }, RD_WIDTH, RD_HEIGHT, 1 };
++    SDL_GPUTexture** own[8] = { &frame_tex[0], &frame_tex[1], &key_q[0], &key_q[1], &key_o[0], &key_o[1], &depth_tex,
++                                &count_tex };
++    int i, w = frame_w, h = frame_h;
++    float k = scale;
++    for (i = 0; i < 8; i++) {
++        SDL_GPUTexture* t = *own[i];
++        *own[i] = other.tex[i], other.tex[i] = t;
++    }
++    frame_w = other.w, frame_h = other.h, scale = other.scale;
++    other.w = w, other.h = h, other.scale = k;
++    light_now ^= 1;
++}
++#endif
++
+ /* auto: a whole multiple, filtered down to the window; texel: the window's own size */
+ static float view_scale(float resolution, int aa, int h, int sprites) {
+     float n = resolution > 0 ? resolution
+@@ -646,6 +726,9 @@ static float view_scale(float resolution, int aa, int h, int sprites) {
+ 
+ void rd_gpu_view(float resolution, int aa, int w, int h, int sprites) {
+     want_scale = view_scale(resolution, aa, h, sprites);
++#ifdef MVC2_X32
++    want_auto = resolution <= 0 && aa <= 1 && sprites != RD_SPRITES_TEXEL;
++#endif
+     want_w = w, want_h = h;
+     want_sprites = sprites;
+ }
+@@ -662,13 +745,25 @@ void rd_gpu_texel_grid(int shared) {
+ static void fit_view(void) {
+     float n = want_scale;
+     int w = 0, h = 0;
++#ifdef MVC2_X32
++    if ((light_left > 0) != light_now) {
++        swap_targets();
++    }
++    if (light_now) {
++        n = LIGHT;
++    }
++#endif
+     if (3 * (int)(RD_HEIGHT * n / 3 + 0.5f) != frame_h) {
+         while (!make_targets(n) && n > 1) {
+             n--;
+         }
+         want_scale = scale;
+     }
++#ifdef MVC2_X32
++    if (want_w > 0 && want_h > 0 && (want_w < frame_w || want_h < frame_h || light_now)) {
++#else
+     if (want_w > 0 && want_h > 0 && (want_w < frame_w || want_h < frame_h)) {
++#endif
+         w = want_w, h = want_h;
+     }
+     if (w != out_w || h != out_h) {
+@@ -708,6 +803,21 @@ bool rd_gpu_init(SDL_GPUDevice* device) {
+     exact_edges = g == NULL || atoi(g) != 0;
+     count_on = c == NULL || atoi(c) != 0;
+     sort_on = getenv("MVC2_GPUSORT") == NULL || atoi(getenv("MVC2_GPUSORT")) != 0;
++#ifdef MVC2_X32
++    /* DXIL first: the Xbox's driver builds the pixel shader wrong from DXBC, and not one pixel is drawn */
++    if (SDL_GetGPUShaderFormats(dev) & SDL_GPU_SHADERFORMAT_DXIL) {
++        SDL_GPUShaderFormat f = SDL_GPU_SHADERFORMAT_DXIL;
++        vs = shader(rd_gpu_vs_dxil, sizeof rd_gpu_vs_dxil, f, "vs_main", vtx, 0, 0);
++        ps = exact_edges ? shader(rd_gpu_ps_exact_dxil, sizeof rd_gpu_ps_exact_dxil, f, "ps_main", frag, BINDINGS, 2)
++                         : shader(rd_gpu_ps_dxil, sizeof rd_gpu_ps_dxil, f, "ps_main", frag, BINDINGS, 2);
++        full_vs = shader(rd_gpu_full_vs_dxil, sizeof rd_gpu_full_vs_dxil, f, "vs_full", vtx, 0, 0);
++        resolve_ps = shader(rd_gpu_resolve_ps_dxil, sizeof rd_gpu_resolve_ps_dxil, f, "ps_resolve", frag, 1, 1);
++        if (count_on) {
++            most_cp = compute(rd_gpu_most_dxil, sizeof rd_gpu_most_dxil, f, "cs_most", 1, 0, 1, 16, 16);
++            draws_cp = compute(rd_gpu_draws_dxil, sizeof rd_gpu_draws_dxil, f, "cs_draws", 0, 1, 2, 64, 1);
++        }
++    } else
++#endif
+     if (SDL_GetGPUShaderFormats(dev) & SDL_GPU_SHADERFORMAT_DXBC) {
+         SDL_GPUShaderFormat f = SDL_GPU_SHADERFORMAT_DXBC;
+         vs = shader(rd_gpu_vs_dxbc, sizeof rd_gpu_vs_dxbc, f, "vs_main", vtx, 0, 0);
+@@ -754,6 +864,13 @@ bool rd_gpu_init(SDL_GPUDevice* device) {
+     if (full_vs != NULL && resolve_ps != NULL) {
+         resolve_pipe = make_resolve_pipe();
+     }
++#ifdef MVC2_X32
++    if (sys64_gpu_budget() > 0) {
++        swap_targets();
++        make_targets(LIGHT);
++        swap_targets();
++    }
++#endif
+     while (!make_targets(n) && n > 1) {
+         n--;
+     }
+@@ -769,6 +886,11 @@ bool rd_gpu_init(SDL_GPUDevice* device) {
+     /* every pipeline now, as Vulkan compiles each as it is made */
+     {
+         int a, b;
++#ifdef MVC2_X32
++        if (getenv("MVC2_PIPETHREADS") == NULL || atoi(getenv("MVC2_PIPETHREADS")) != 0) {
++            pipelines_apart();
++        }
++#endif
+         pipeline(P_BACKGROUND, 0, 0);
+         pipeline(P_KEY, 0, 0);
+         pipeline(P_PEEL, 0, 0);
+@@ -792,6 +914,9 @@ bool rd_gpu_init(SDL_GPUDevice* device) {
+                 }
+             }
+         }
++#ifdef MVC2_X32
++        SDL_Log("rd_gpu: the pipelines are ready");
++#endif
+     }
+     return true;
+ }
+@@ -807,9 +932,36 @@ static void wait_flight(int i) {
+     }
+ }
+ 
++#ifdef MVC2_X32
++static int peels;       /* the last frame's groups peeled */
++
++/* MVC2_GPUTIME=<file>: every frame waited for, and a line: its number, what the GPU took over it in ms, the groups
++   peeled, peel_work and the frame's height */
++static void time_frame(Uint64 from) {
++    static FILE* f;
++    const char* name = getenv("MVC2_GPUTIME");
++    if (name == NULL || (f == NULL && (f = fopen(name, "w")) == NULL)) {
++        return;
++    }
++    wait_flight(next_flight);
++    fprintf(f, "%u %.3f %d %.1f %d\n", frame_no,
++            (double)(SDL_GetPerformanceCounter() - from) * 1000.0 / (double)SDL_GetPerformanceFrequency(), peels, peel_work,
++            frame_h);
++}
++#endif
++
+ void rd_gpu_submit(SDL_GPUCommandBuffer* cmd) {
++#ifdef MVC2_X32
++    Uint64 from;
++#endif
+     wait_flight(next_flight);
++#ifdef MVC2_X32
++    from = SDL_GetPerformanceCounter();
++#endif
+     in_flight[next_flight] = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
++#ifdef MVC2_X32
++    time_frame(from);
++#endif
+     next_flight ^= 1;
+ }
+ 
+@@ -831,6 +983,13 @@ void rd_gpu_quit(void) {
+     for (i = 0; i < sizeof own / sizeof own[0]; i++) {
+         release(own[i]);
+     }
++#ifdef MVC2_X32
++    swap_targets();
++    for (i = 0; i < sizeof own / sizeof own[0]; i++) {
++        release(own[i]);
++    }
++    light_left = light_now = 0, peel_work = 0;
++#endif
+     if (resolve_pipe != NULL) {
+         SDL_ReleaseGPUGraphicsPipeline(dev, resolve_pipe);
+         resolve_pipe = NULL;
+@@ -1881,6 +2040,18 @@ static void gather(GATHER* g, int u) {
+     }
+ }
+ 
++#ifdef MVC2_X32
++/* peel_work's: a layer's passes go over all the fragments of the places that have that many */
++static double gather_work(const GATHER* g) {
++    int i, layers = peel_layers();
++    double sum = 0;
++    for (i = 0; i < BINS_X * BINS_Y; i++) {
++        sum += (double)g->n[i] * (g->n[i] < layers ? g->n[i] : layers);
++    }
++    return sum / (BINS_X * BINS_Y);
++}
++#endif
++
+ /* about what peeling them costs, a layer of the screen's pixels a unit; each peel's own passes about two */
+ static double gather_cost(const GATHER* g) {
+     double area = g->x1 > g->x0 && g->y1 > g->y0 ? ((double)g->x1 - g->x0) * ((double)g->y1 - g->y0) : 0;
+@@ -1897,6 +2068,13 @@ static int sort_trans(int n) {
+         for (i = 0; i < m; i++) {
+             copy_record(&trec[i], &n, &batches[RD_TRANS], &nbatches[RD_TRANS], &maxbatches[RD_TRANS], 0);
+         }
++#ifdef MVC2_X32
++        gather_clear(&run_g);
++        for (i = 0; i < m; i++) {
++            gather(&run_g, i);
++        }
++        peel_work = gather_work(&run_g);
++#endif
+         return n;
+     }
+     for (i = 0; i < seq.n;) {
+@@ -1944,6 +2122,9 @@ static int sort_trans(int n) {
+         }
+         box = frame_box(run_g.x0, run_g.y0, run_g.x1, run_g.y1);
+         add_step(1, first, nbatches[RD_TRANS], &box);
++#ifdef MVC2_X32
++        peel_work += gather_work(&run_g);
++#endif
+     }
+     return n;
+ }
+@@ -2163,6 +2344,7 @@ static int build(float* zscale) {
+         SDL_Rect all = { 0, 0, frame_w, frame_h };
+         add_step(1, 0, nbatches[RD_TRANS], &all);
+     }
++    GPU_USED(vtrans, (uint32_t)(n * sizeof(GVTX)));
+     SDL_UnmapGPUTransferBuffer(dev, vtrans);
+     return n;
+ }
+@@ -2322,6 +2504,7 @@ static void count_upload(SDL_GPUCopyPass* copy) {
+     for (i = 0; i < nb; i++) {
+         d[4 + 2 * i] = (uint32_t)b[i].first, d[5 + 2 * i] = (uint32_t)b[i].count;
+     }
++    GPU_USED(draws_trans, (uint32_t)(16 + 8 * nb));
+     SDL_UnmapGPUTransferBuffer(dev, draws_trans);
+     {
+         SDL_GPUTransferBufferLocation src = { draws_trans, 0 };
+@@ -2575,8 +2758,22 @@ SDL_GPUTexture* rd_gpu_end_frame(SDL_GPUCommandBuffer* cmd) {
+     if (frame_no % 60 == 0) {
+         evict();
+     }
++#ifdef MVC2_X32
++    peels = 0, peel_work = 0;
++    light_left -= light_left > 0;
++#endif
+     fit_view();
+     n = build(&zscale);
++#ifdef MVC2_X32
++    if (want_auto && want_scale > LIGHT && sys64_gpu_budget() > 0 && peel_work > sys64_gpu_budget()) {
++        light_left = LIGHT_FRAMES;
++        if (!light_now) {
++            peel_work = 0;
++            fit_view();
++            n = build(&zscale);
++        }
++    }
++#endif
+     for (i = 0; i < rd_frame->nstates; i++) {
+         const RD_TEXTURE* t = rd_frame->states[i].tex;
+         state_tex[i] = t == NULL ? NULL : i > 0 && rd_frame->states[i - 1].tex == t ? state_tex[i - 1] : texture(t);
+@@ -2633,6 +2830,9 @@ SDL_GPUTexture* rd_gpu_end_frame(SDL_GPUCommandBuffer* cmd) {
+             SDL_EndGPURenderPass(rp);
+             rp = NULL;
+         }
++#ifdef MVC2_X32
++        peels++;
++#endif
+         peel(cmd, &steps[i], layers);
+     }
+     if (rp != NULL) {
+diff --git a/ports/port/render/rd_gpu_count.hlsl b/ports/port/render/rd_gpu_count.hlsl
+index ce283a7..044b4d2 100644
+--- a/ports/port/render/rd_gpu_count.hlsl
++++ b/ports/port/render/rd_gpu_count.hlsl
+@@ -12,6 +12,26 @@
+ #define SAMPLED(n, s)
+ #endif
+ 
++/* SDL's Direct3D 12 gives raw views, of no stride: a structured buffer over one reads and writes its first element alone on
++   an AMD GPU (the Xbox's), which takes the stride from the view */
++#ifdef __spirv__
++#define READ2(i) draws[i]
++#define WRITE4(i, v) args[i] = v
++#define MOST_NOW most[0]
++#define MOST_MAX(v) InterlockedMax(most[0], v)
++#define IN2 StructuredBuffer<uint2>
++#define OUT4 RWStructuredBuffer<uint4>
++#define OUT1 RWStructuredBuffer<uint>
++#else
++#define READ2(i) draws.Load2(8 * (i))
++#define WRITE4(i, v) args.Store4(16 * (i), v)
++#define MOST_NOW most.Load(0)
++#define MOST_MAX(v) most.InterlockedMax(0, v)
++#define IN2 ByteAddressBuffer
++#define OUT4 RWByteAddressBuffer
++#define OUT1 RWByteAddressBuffer
++#endif
++
+ BIND(0, 2) cbuffer Count : register(b0, space2) {
+     uint width, height;     /* the counts' */
+     uint layers;            /* drawn at most */
+@@ -22,7 +42,7 @@ BIND(0, 2) cbuffer Count : register(b0, space2) {
+ #ifdef MOST
+ SAMPLED(0, 0) Texture2D<float> counts : register(t0, space0);
+ SAMPLED(0, 0) SamplerState s0 : register(s0, space0);
+-BIND(0, 1) RWStructuredBuffer<uint> most : register(u0, space1);
++BIND(0, 1) OUT1 most : register(u0, space1);
+ 
+ groupshared uint top;
+ 
+@@ -37,29 +57,29 @@ void cs_most(uint3 at : SV_DispatchThreadID, uint i : SV_GroupIndex) {
+     }
+     GroupMemoryBarrierWithGroupSync();
+     if (i == 0 && top != 0) {
+-        InterlockedMax(most[0], top);
++        MOST_MAX(top);
+     }
+ }
+ #endif
+ 
+ #ifdef DRAWS
+-BIND(0, 0) StructuredBuffer<uint2> draws : register(t0, space0);    /* first vertex and count: the keys', the batches' */
+-BIND(0, 1) RWStructuredBuffer<uint4> args : register(u0, space1);
+-BIND(1, 1) RWStructuredBuffer<uint> most : register(u1, space1);
++BIND(0, 0) IN2 draws : register(t0, space0);    /* first vertex and count: the keys', the batches' */
++BIND(0, 1) OUT4 args : register(u0, space1);
++BIND(1, 1) OUT1 most : register(u1, space1);
+ 
+ groupshared uint n;
+ 
+ [numthreads(64, 1, 1)]
+ void cs_draws(uint i : SV_GroupIndex) {
+     if (i == 0) {
+-        n = min(most[0], layers);
++        n = min(MOST_NOW, layers);
+     }
+     GroupMemoryBarrierWithGroupSync();
+     for (uint k = i; k < layers * entries; k += 64) {
+         uint l = k / entries, e = k % entries;
+-        uint2 d = e >= 4 ? draws[e - 3] : e >= 2 ? uint2(0, 6) : draws[0];
++        uint2 d = e >= 4 ? READ2(e - 3) : e >= 2 ? uint2(0, 6) : READ2(0);
+         bool on = e == 1 || e == 3 ? l >= 1 && l <= n : l < n;
+-        args[k] = uint4(on ? d.y : 0, 1, d.x, 0);
++        WRITE4(k, uint4(on ? d.y : 0, 1, d.x, 0));
+     }
+ }
+ #endif
+diff --git a/ports/port/sdl/diag.c b/ports/port/sdl/diag.c
+index a5ae0a2..5a0f278 100644
+--- a/ports/port/sdl/diag.c
++++ b/ports/port/sdl/diag.c
+@@ -30,6 +30,8 @@
+ #define WIN32_LEAN_AND_MEAN
+ #include <windows.h>
+ #include <signal.h>
++#elif defined(MVC2_X32)
++#include "../x64/sys64.h"
+ #else
+ #include <dlfcn.h>
+ #include <time.h>
+@@ -240,6 +242,19 @@ static void on_abort(int sig) {
+     signal(SIGABRT, SIG_DFL);
+ }
+ 
++#elif defined(MVC2_X32)
++/* ---- the 64-bit build: its 64-bit side looks (port/x64/glue_mem.c) ---- */
++
++void diag_fatal(int sig) {
++    host_log("crash: signal %d (the game's thread was in %s, turn %u)", sig, stage_name(), diag_turns);
++}
++
++static void game_stack(void) {
++    static char text[8192];
++    sys64_thread_stack(text, sizeof text);
++    host_log("%s", text);
++}
++
+ #else
+ /* ---- Linux: the fault's stack through glibc's unwinder ---- */
+ 
+@@ -804,6 +819,8 @@ void diag_start(void) {
+     }
+     SetUnhandledExceptionFilter(on_crash);
+     signal(SIGABRT, on_abort);
++#elif defined(MVC2_X32)
++    sys64_watch_thread(config_log_off() ? "" : host_save_path("umvc2-crash.txt"));
+ #else
+     {
+         struct sigaction sa;
+diff --git a/ports/port/sdl/input_sdl.c b/ports/port/sdl/input_sdl.c
+index 2abdcc1..893afc9 100644
+--- a/ports/port/sdl/input_sdl.c
++++ b/ports/port/sdl/input_sdl.c
+@@ -315,8 +315,15 @@ SDL_Gamepad* input_pad(int pl) {
+ 
+ static unsigned removed_pads;
+ 
++#ifdef MVC2_X32
++int input_two_pads;     /* a scripted run's two pads */
++#endif
++
+ static unsigned connected_pads(void) {
+     unsigned connected = 0;
++#ifdef MVC2_X32
++    if (input_two_pads) return 3;
++#endif
+     for (int i = 0; i < 2; ++i) {
+         if (!pads[i]) continue;
+ #ifdef MVC2_SDL3
+diff --git a/ports/port/sdl/input_sdl.h b/ports/port/sdl/input_sdl.h
+index 3ff4d4c..7ee6981 100644
+--- a/ports/port/sdl/input_sdl.h
++++ b/ports/port/sdl/input_sdl.h
+@@ -33,6 +33,9 @@ void input_defaults(int pl, int action);
+ void input_event(const SDL_Event* e);
+ SDL_Gamepad* input_pad(int pl);
+ int input_pad_player(SDL_JoystickID id);
++#ifdef MVC2_X32
++extern int input_two_pads;      /* a scripted run's two pads, where SDL has no virtual ones */
++#endif
+ void options_mask(HOST_INPUT* in);   /* options_host.c: nothing for the game while the host reads the keys */
+ int input_held(int pl, const BINDING* b);
+ void input_read(HOST_INPUT* in);
+diff --git a/ports/port/sdl/main_sdl.c b/ports/port/sdl/main_sdl.c
+index 083c0e7..24357d3 100644
+--- a/ports/port/sdl/main_sdl.c
++++ b/ports/port/sdl/main_sdl.c
+@@ -13,6 +13,9 @@
+ 
+ #include "frame_log.h"
+ #include "sdl_front.h"
++#ifdef MVC2_X32
++#include "../x64/sys64.h"
++#endif
+ #ifdef MVC2_SDL3
+ #include <SDL3/SDL_main.h>
+ #endif
+@@ -2239,6 +2242,9 @@ int main(int argc, char** argv) {
+         return setup_launcher() ? LAUNCHER_MISSING_DISC : 1;
+     }
+     rd_quality(config_get("render"));   /* MVC2_RDQUALITY overrides it */
++#ifdef MVC2_X32
++    times_on = config_on("fps") >= 0 ? config_on("fps") : sys64_console() && !test_run;
++#endif
+     pace_init();
+ #ifdef MVC2_SDL3
+     view_settings();
+@@ -2255,7 +2261,11 @@ int main(int argc, char** argv) {
+         if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD) ||
+             !SDL_AttachVirtualJoystick(&pad) || !SDL_AttachVirtualJoystick(&pad)) {
+             host_log("test pads: %s", SDL_GetError());
++#ifdef MVC2_X32
++            input_two_pads = 1;     /* SDL has no virtual ones on the console */
++#else
+             return 1;
++#endif
+         }
+     }
+ #endif
+@@ -2320,7 +2330,7 @@ int main(int argc, char** argv) {
+     atexit(color_store_reset);
+     atexit(host_editor_close);
+ #endif
+-#if defined(MVC2_DC) && (defined(__linux__) || defined(_WIN32))
++#if defined(MVC2_DC) && (defined(__linux__) || defined(_WIN32) || defined(MVC2_X32))
+     stage_music_init(host_save_path("mods/music"));
+     atexit(stage_music_finish);
+ #endif
+@@ -2400,6 +2410,15 @@ int main(int argc, char** argv) {
+ #endif
+             sdl_audio_event(&e);
+             input_event(&e);
++#ifdef MVC2_X32
++            /* a console has no F3: the right stick's click, which the game still sees, and it is remembered */
++            if (sys64_console() && e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK) {
++                times_on = !times_on;
++                times_start = 0;
++                config_set("fps", times_on ? "on" : "off");
++                host_log("fps counter: %s", times_on ? "on" : "off");
++            }
++#endif
+             if (window_key(&e)) {
+                 continue;
+             }
+@@ -2620,7 +2639,7 @@ int main(int argc, char** argv) {
+         host_log("tex: %u sources with one hash in all, told apart by their bytes", nl_tex_collisions);
+     }
+     state_test_report();
+-#if defined(MVC2_DC) && (defined(__linux__) || defined(_WIN32))
++#if defined(MVC2_DC) && (defined(__linux__) || defined(_WIN32) || defined(MVC2_X32))
+     stage_music_finish();
+ #endif
+     snd_close();
+diff --git a/ports/port/sdl/options_host.c b/ports/port/sdl/options_host.c
+index 9a0c9d0..54df381 100644
+--- a/ports/port/sdl/options_host.c
++++ b/ports/port/sdl/options_host.c
+@@ -22,6 +22,9 @@
+ #include "setup_discs.h"
+ #include "snd.h"
+ #include "stage_audio.h"
++#ifdef MVC2_X32
++#include "../x64/sys64.h"
++#endif
+ #ifdef MVC2_SDL3
+ #define key_mods(e) ((e)->key.mod)
+ #else
+@@ -600,7 +603,7 @@ static const ROW video_rows[] = {
+ };
+ 
+ static const ROW sound_rows[] = {
+-#if defined(__linux__) || defined(_WIN32)
++#if defined(__linux__) || defined(_WIN32) || defined(MVC2_X32)
+     { "CUSTOMIZE MUSIC", v_none, -1, OPT_GO_MUSIC, NULL, NULL, "SEE TRACK NAMES, FOLDERS AND AUDIO FORMATS." },
+ #endif
+     { "OUTPUT", v_output, C_OUTPUT, 0, NULL, NULL, "CHOOSE THE SOUND DEVICE." },
+@@ -610,7 +613,7 @@ static const ROW sound_rows[] = {
+ 
+ /* where the sound has a mode to choose (Windows), the row is there; elsewhere it is not */
+ static const ROW sound_rows_mode[] = {
+-#if defined(__linux__) || defined(_WIN32)
++#if defined(__linux__) || defined(_WIN32) || defined(MVC2_X32)
+     { "CUSTOMIZE MUSIC", v_none, -1, OPT_GO_MUSIC, NULL, NULL, "SEE TRACK NAMES, FOLDERS AND AUDIO FORMATS." },
+ #endif
+     { "OUTPUT", v_output, C_OUTPUT, 0, NULL, NULL, "CHOOSE THE SOUND DEVICE." },
+@@ -714,6 +717,22 @@ int host_opt_on(void) {
+ #endif
+ }
+ 
++int host_netplay(void) {
++#ifdef MVC2_NETPLAY
++    return 1;
++#else
++    return 0;
++#endif
++}
++
++int host_console(void) {
++#ifdef MVC2_X32
++    return sys64_console();
++#else
++    return 0;
++#endif
++}
++
+ const char* host_opt_title(int page) {
+     static const char* const titles[OPT_PAGES] = { "CONTROLS", "VIDEO", MUSIC_MENU_TITLE, "ONLINE", "PLAYER 1", "PLAYER 2" };
+     return page >= 0 && page < OPT_PAGES ? titles[page] : "";
+diff --git a/ports/port/sdl/setup_screen.c b/ports/port/sdl/setup_screen.c
+index 2170a27..3b63f9b 100644
+--- a/ports/port/sdl/setup_screen.c
++++ b/ports/port/sdl/setup_screen.c
+@@ -23,6 +23,11 @@
+ #include "setup_discs.h"
+ #include "setup_screen.h"
+ #include "setup_view.h"
++#ifdef MVC2_X32
++#include "../x64/sys64.h"
++#else
++#define sys64_console() 0
++#endif
+ 
+ #define YELLOW 0xFFFFE040u
+ #define GREY 0xFFDFE7FFu
+@@ -139,7 +144,7 @@ static void draw(void) {
+     }
+     n += input_hint(&v.hints[n], pl, ACT_BACK, page == PAGE_COPY ? "CANCEL" : page == PAGE_BROWSE ? "BACK" : "QUIT");
+ #ifdef MVC2_SDL3
+-    if (page != PAGE_COPY && page != PAGE_DONE) input_hint(&v.hints[n], pl, ACT_DISC_DIALOG, "DIALOG");
++    if (page != PAGE_COPY && page != PAGE_DONE && !sys64_console()) input_hint(&v.hints[n], pl, ACT_DISC_DIALOG, "DIALOG");
+ #endif
+     setup_draw(canvas, &v, (uint32_t)SDL_GetTicks());
+     page_show_wide(canvas);
+@@ -216,7 +221,9 @@ static void disc_rows(int game, int keep) {
+     int browse = n_rows;
+     row_add(ROW_BROWSE, "BROWSE FILES", NULL);
+ #ifdef MVC2_SDL3
+-    row_add(ROW_DIALOG, "SYSTEM FILE PICKER", NULL);
++    if (!sys64_console()) {      /* there the picker sees more than the game may open */
++        row_add(ROW_DIALOG, "SYSTEM FILE PICKER", NULL);
++    }
+ #endif
+     row_add(ROW_QUIT, "QUIT", NULL);
+     if (!keep) sel = first_good >= 0 ? first_good : browse;
+@@ -406,7 +413,7 @@ static int act(const SDL_Event* e) {
+     if (input_event_action(e, ACT_RIGHT)) return DO_PAGE_DOWN;
+     if (input_event_action(e, ACT_CONFIRM) || input_event_action(e, ACT_READY)) return DO_SELECT;
+     if (input_event_action(e, ACT_BACK)) return DO_BACK;
+-    if (input_event_action(e, ACT_DISC_DIALOG)) return DO_DIALOG;
++    if (input_event_action(e, ACT_DISC_DIALOG)) return sys64_console() ? DO_NONE : DO_DIALOG;
+     switch (e->type) {
+     case SDL_EVENT_KEY_DOWN:
+         if (e->key.repeat) return DO_NONE;
+diff --git a/ports/port/sdl/setup_view.c b/ports/port/sdl/setup_view.c
+index 24b1497..8535041 100644
+--- a/ports/port/sdl/setup_view.c
++++ b/ports/port/sdl/setup_view.c
+@@ -2,6 +2,7 @@
+    are drawn here, including on the very first boot with no game files on disk. */
+ #include "setup_view.h"
+ #include "rd.h"
++#include "port_menu.h"
+ 
+ #include <math.h>
+ #include <stdlib.h>
+@@ -620,6 +621,7 @@ static void help(const SetupView* v) {
+         } else if (row->kind == ROW_KEEP) message = "USE THE FILES ALREADY IMPORTED.";
+         else if (row->kind == ROW_QUIT) message = "QUIT SETUP. COMPLETED IMPORTS ARE SAVED.";
+         else if (row->kind == ROW_DIALOG) message = "OPEN YOUR SYSTEM FILE PICKER TO SELECT A DISC IMAGE.";
++        else if (host_console()) message = "PUT BOTH DISCS IN LOCALSTATE/DISC AND START THE GAME AGAIN.";
+         else message = "CHOOSE A CHD, GDI, CUE, ISO, TRACK 3 BIN OR DISC FOLDER.";
+     }
+     if (message) caption(W / 2, 403, 12, 752, message, white);
+diff --git a/ports/port/sdl/stage_audio_vfs.c b/ports/port/sdl/stage_audio_vfs.c
+index c958c22..06e3672 100644
+--- a/ports/port/sdl/stage_audio_vfs.c
++++ b/ports/port/sdl/stage_audio_vfs.c
+@@ -15,7 +15,7 @@
+ #include <sys/stat.h>
+ 
+ /* a weak definition in PE does not serve the other objects' references: binutils links them against nothing */
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(MVC2_X32)
+ #define WEAK
+ #else
+ #define WEAK __attribute__((weak))
+diff --git a/ports/port/sys/state_watch.c b/ports/port/sys/state_watch.c
+index 753a7a0..cd0a9c0 100644
+--- a/ports/port/sys/state_watch.c
++++ b/ports/port/sys/state_watch.c
+@@ -57,6 +57,16 @@ const STATE_WATCH* state_watch_host(void) {
+     return faults_mode() == 2 ? &ram : &watch;
+ }
+ 
++#elif defined(MVC2_X32)
++/* the 64-bit build: the log compares, as with MVC2_STATE_FAULTS=0 */
++static const STATE_WATCH compare = { 4096, NULL };
++
++const STATE_WATCH* state_watch_host(void) {
++    (void)in_ram;
++    (void)faults_mode;
++    return &compare;
++}
++
+ #else
+ #include <signal.h>
+ #include <string.h>
+diff --git a/src/dc/dm0c_host.c b/src/dc/dm0c_host.c
+index 111a1b1..ed57945 100644
+--- a/src/dc/dm0c_host.c
++++ b/src/dc/dm0c_host.c
+@@ -96,7 +96,8 @@ void host_navigation_set( void )
+ void host_navigation_move( int action )
+ {
+ 	int page = navigation.page ;
+-	int result = nav_step( &navigation, action, host_two_controllers() ) ;
++	int closed = action == NAV_ACCEPT && page == NAV_ROOT && navigation.mode == HOME_NETWORK && !host_netplay() ;
++	int result = closed ? NAV_NEED_PADS : nav_step( &navigation, action, host_two_controllers() ) ;
+ 
+ 	switch( result ){
+ 	case NAV_CHANGED:
+diff --git a/src/dc/dm0c_host_draw.c b/src/dc/dm0c_host_draw.c
+index 3d19928..ebb17aa 100644
+--- a/src/dc/dm0c_host_draw.c
++++ b/src/dc/dm0c_host_draw.c
+@@ -746,6 +746,7 @@ static void host_bind_draw( PLAYER_WORK *w, int page )
+ /****************************************************************/
+ #define PINK		0xff9fb0
+ #define TWO_PADS	"VERSUS MODE REQUIRES TWO CONTROLLERS."
++#define NO_NETPLAY	"ONLINE MODE IS NOT IN THIS VERSION."
+ 
+ /* The Secret Factor points in a small glass box. Only the settled balance is available for a purchase in the shop. */
+ static void host_points( Float cx, Float cy )
+@@ -779,7 +780,7 @@ static void host_oval_letters( int dim )
+ 		for( k = 0 ; k < 2 ; k ++ ){
+ 			const char *s = words[i].line[k] ;
+ 			disc_type_put( DISC_CAPS, x + option_w.adjust_x - disc_type_width( DISC_CAPS, s ) * 0.5f, y + option_w.adjust_y - 4.0f + 24.0f * k,
+-			               TZ, 1.0f, words[i].left, words[i].right, dim ? 0.35f : 1.0f, s ) ;
++			               TZ, 1.0f, words[i].left, words[i].right, dim ? 0.35f : words[i].entry == HOME_NETWORK && !host_netplay() ? 0.6f : 1.0f, s ) ;
+ 		}
+ 	}
+ }
+@@ -844,12 +845,13 @@ static void host_mode_draw( PLAYER_WORK *w )
+ 
+ 		/* the two entries the disc doesn't describe */
+ 		if( !asking && nav->mode == HOME_NETWORK ) host_description( 240.0f, "Play a friend online", "or on this network." ) ;
+-		if( !asking && nav->mode == HOME_EXIT_GAME ) host_description( 240.0f, "Leave the game and", "return to your desktop." ) ;
++		if( !asking && nav->mode == HOME_EXIT_GAME ) host_description( 240.0f, "Leave the game and",
++			host_console() ? "return to Home." : "return to your desktop." ) ;
+ 		host_oval_letters( asking ) ;
+ 		if( asking ){
+ 			host_question_draw( w, MID, 240.0f, "EXIT THE GAME?", nav->choice ) ;
+ 			host_help_at( MID, 440.0f, "", PINK, OPT_KEYS_ASK ) ;
+-		} else host_help_at( MID, 440.0f, pads ? TWO_PADS : "", PINK, OPT_KEYS_OK ) ;
++		} else host_help_at( MID, 440.0f, pads ? TWO_PADS : nav->mode == HOME_NETWORK && !host_netplay() ? NO_NETPLAY : "", PINK, OPT_KEYS_OK ) ;
+ 		return ;
+ 	}
+ 	host_choices_draw( w, nav ) ;
+diff --git a/src/dc/dm0c_menu.c b/src/dc/dm0c_menu.c
+index a6d05ee..d4c1f3d 100644
+--- a/src/dc/dm0c_menu.c
++++ b/src/dc/dm0c_menu.c
+@@ -116,10 +116,12 @@ static int grid_hidden( void )
+ 	return host_navigation()->page != NAV_ROOT && !grid_asking() ;
+ }
+ 
+-/* VERSUS is dim without two pads; everything is while a question is up over the menu */
++/* VERSUS is dim without two pads, and NETWORK in a build with no netplay; everything is while a question is up over
++   the menu */
+ static void grid_versus_dim( PLAYER_WORK *w )
+ {
+-	Float shade = w->type == HOME_VERSUS && !host_two_controllers() ? 0.6f : 1.0f ;
++	Float shade = ( w->type == HOME_VERSUS && !host_two_controllers() ) || ( w->type == HOME_NETWORK && !host_netplay() )
++	            ? 0.6f : 1.0f ;
+ 
+ 	if( grid_asking() ) shade *= 0.35f ;
+ 	w->fade.r = w->fade.g = w->fade.b = shade ;

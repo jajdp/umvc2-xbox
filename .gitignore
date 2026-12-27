@@ -1,0 +1,61 @@
+# Nothing that belongs to the game ever goes in here. Blocked by extension, so it cannot slip in
+# by accident, and not as a substitute for reading NOTICE.md.
+
+# discs, and what the game imports from them
+*.chd
+*.gdi
+*.cue
+*.bin
+*.iso
+*.cdi
+*.raw
+*.zip
+*.7z
+disc/
+data/
+
+# executables, debug info and packages
+*.exe
+*.dll
+*.pdb
+*.map
+*.lib
+*.obj
+*.o
+*.msix
+*.msixbundle
+*.appx
+*.appxbundle
+*.appxsym
+*.appxupload
+
+# signing certificates: yours is yours
+*.pfx
+*.p12
+*.cer
+*.snk
+*_TemporaryKey.*
+
+# saves, settings and logs
+*.sav
+umvc2.cfg
+umvc2-env.txt
+*.log
+*.dmp
+
+# Python
+__pycache__/
+*.py[cod]
+
+# editors and OS
+.vs/
+.vscode/
+.idea/
+*.swp
+*.tmp
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Your own images for the package (docs/ASSETS.md); no game art is distributed here.
+package/Assets/

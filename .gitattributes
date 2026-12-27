@@ -1,0 +1,8 @@
+# Line endings, fixed here so that a clone and the zip give the same bytes on any machine.
+* text=auto eol=lf
+
+# PowerShell scripts, with Windows line endings: they only ever run there.
+*.ps1 text eol=crlf
+
+# Byte for byte, or they do not apply.
+*.patch -text

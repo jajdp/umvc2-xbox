@@ -1,0 +1,702 @@
+diff --git a/VisualC-WinRT/SDL-UWP.vcxproj b/VisualC-WinRT/SDL-UWP.vcxproj
+index d1de66c..b6471fb 100644
+--- a/VisualC-WinRT/SDL-UWP.vcxproj
++++ b/VisualC-WinRT/SDL-UWP.vcxproj
+@@ -346,6 +346,10 @@
+     <ClCompile Include="..\src\render\opengles2\SDL_shaders_gles2.c" />
+     <ClCompile Include="..\src\render\opengl\SDL_render_gl.c" />
+     <ClCompile Include="..\src\render\opengl\SDL_shaders_gl.c" />
++    <!-- UMVC2: SDL_GPU on UWP -->
++    <ClCompile Include="..\src\render\gpu\SDL_pipeline_gpu.c" />
++    <ClCompile Include="..\src\render\gpu\SDL_render_gpu.c" />
++    <ClCompile Include="..\src\render\gpu\SDL_shaders_gpu.c" />
+     <ClCompile Include="..\src\render\SDL_render.c" />
+     <ClCompile Include="..\src\render\SDL_render_unsupported.c" />
+     <ClCompile Include="..\src\render\SDL_yuv_sw.c" />
+diff --git a/include/build_config/SDL_build_config_winrt.h b/include/build_config/SDL_build_config_winrt.h
+index c2171df..43792e0 100644
+--- a/include/build_config/SDL_build_config_winrt.h
++++ b/include/build_config/SDL_build_config_winrt.h
+@@ -207,6 +207,10 @@
+ #define SDL_VIDEO_RENDER_D3D11  1
+ #define SDL_VIDEO_RENDER_D3D12  1
+ 
++/* UMVC2: SDL_GPU on UWP */
++#define SDL_GPU_D3D12           1
++#define SDL_VIDEO_RENDER_GPU    1
++
+ #define SDL_VIDEO_OPENGL     1
+ #define SDL_VIDEO_RENDER_OGL 1
+ #define SDL_VIDEO_OPENGL_WGL 1
+diff --git a/src/audio/wasapi/SDL_wasapi.c b/src/audio/wasapi/SDL_wasapi.c
+index 122fc8f..df08520 100644
+--- a/src/audio/wasapi/SDL_wasapi.c
++++ b/src/audio/wasapi/SDL_wasapi.c
+@@ -31,6 +31,7 @@
+ #include <audioclient.h>
+ 
+ #include "SDL_wasapi.h"
++#include <stdio.h>
+ 
+ // These constants aren't available in older SDKs
+ #ifndef AUDCLNT_STREAMFLAGS_RATEADJUST
+@@ -94,6 +95,8 @@ typedef struct ManagementThreadPendingTask
+ } ManagementThreadPendingTask;
+ 
+ static SDL_Thread *ManagementThread = NULL;
++// the management thread stamps its own id here; see WASAPI_ProxyToManagementThread
++static SDL_ThreadID ManagementThreadID = 0;
+ static ManagementThreadPendingTask *ManagementThreadPendingTasks = NULL;
+ static SDL_Mutex *ManagementThreadLock = NULL;
+ static SDL_Condition *ManagementThreadCondition = NULL;
+@@ -125,7 +128,7 @@ static void ManagementThreadMainloop(void)
+ bool WASAPI_ProxyToManagementThread(ManagementThreadTask task, void *userdata, bool *wait_on_result)
+ {
+     // We want to block for a result, but we are already running from the management thread! Just run the task now so we don't deadlock.
+-    if ((wait_on_result) && (SDL_GetCurrentThreadID() == SDL_GetThreadID(ManagementThread))) {
++    if ((wait_on_result) && (SDL_GetCurrentThreadID() == ManagementThreadID)) {
+         *wait_on_result = task(userdata);
+         return true;  // completed!
+     }
+@@ -171,7 +174,10 @@ bool WASAPI_ProxyToManagementThread(ManagementThreadTask task, void *userdata, b
+     SDL_UnlockMutex(ManagementThreadLock);
+ 
+     if (wait_on_result) {
+-        SDL_WaitSemaphore(pending->task_complete_sem);
++        if (!SDL_WaitSemaphoreTimeout(pending->task_complete_sem, 6000)) {
++            fprintf(stderr, "[SDL WASAPI] the task %p did not answer in 6000 ms\n", (void *)task);
++            fflush(stderr);
++        }
+         SDL_DestroySemaphore(pending->task_complete_sem);
+         *wait_on_result = pending->result;
+         if (pending->errorstr) {
+@@ -262,6 +268,8 @@ static int ManagementThreadEntry(void *userdata)
+ {
+     ManagementThreadEntryData *data = (ManagementThreadEntryData *)userdata;
+ 
++    ManagementThreadID = SDL_GetCurrentThreadID();
++
+     if (!ManagementThreadPrepare()) {
+         data->errorstr = SDL_strdup(SDL_GetError());
+         SDL_SignalSemaphore(data->ready_sem); // unblock calling thread.
+diff --git a/src/audio/wasapi/SDL_wasapi_winrt.cpp b/src/audio/wasapi/SDL_wasapi_winrt.cpp
+index 3ef3cb2..046d5f2 100644
+--- a/src/audio/wasapi/SDL_wasapi_winrt.cpp
++++ b/src/audio/wasapi/SDL_wasapi_winrt.cpp
+@@ -30,6 +30,14 @@
+ #include <windows.media.devices.h>
+ #include <wrl/implements.h>
+ #include <collection.h>
++#include <stdio.h>
++
++// how long to wait for a DeviceWatcher to finish its first pass before giving
++// up on it; see SDL_WasapiDeviceEventHandler::WaitForCompletion
++#define SDL_WASAPI_ENUM_TIMEOUT_MS 3000
++
++// same idea for ActivateAudioInterfaceAsync; see WASAPI_ActivateDevice
++#define SDL_WASAPI_ACTIVATE_TIMEOUT_MS 4000
+ 
+ extern "C" {
+ #include "../../core/windows/SDL_windows.h"
+@@ -202,7 +210,16 @@ void SDL_WasapiDeviceEventHandler::OnDefaultCaptureDeviceChanged(Platform::Objec
+ void SDL_WasapiDeviceEventHandler::WaitForCompletion()
+ {
+     if (this->completed_semaphore) {
+-        SDL_WaitSemaphore(this->completed_semaphore);
++        // A DeviceWatcher delivers its events through the dispatcher of the
++        // thread that created it. An app whose main loop runs on the view
++        // thread (which is what SDL_WinRTApp::Run does) blocks here forever:
++        // the EnumerationCompleted event cannot be delivered while we wait for
++        // it. Cap the wait and carry on with whatever devices did arrive.
++        if (!SDL_WaitSemaphoreTimeout(this->completed_semaphore, SDL_WASAPI_ENUM_TIMEOUT_MS)) {
++            fprintf(stderr, "[SDL WASAPI] listing the %s devices did not finish in %d ms; going on\n",
++                    this->recording ? "recording" : "playback", SDL_WASAPI_ENUM_TIMEOUT_MS);
++            fflush(stderr);
++        }
+         SDL_DestroySemaphore(this->completed_semaphore);
+         this->completed_semaphore = nullptr;
+     }
+@@ -270,7 +287,12 @@ private:
+ void SDL_WasapiActivationHandler::WaitForCompletion()
+ {
+     if (completion_semaphore) {
+-        SDL_WaitSemaphore(completion_semaphore);
++        // the FIXME below is real: this used to block for good on Xbox UWP.
++        // Cap it so a device that never answers cannot hang the whole app.
++        if (!SDL_WaitSemaphoreTimeout(completion_semaphore, SDL_WASAPI_ACTIVATE_TIMEOUT_MS)) {
++            fprintf(stderr, "[SDL WASAPI] activating the device did not answer in %d ms\n", SDL_WASAPI_ACTIVATE_TIMEOUT_MS);
++            fflush(stderr);
++        }
+         SDL_DestroySemaphore(completion_semaphore);
+         completion_semaphore = NULL;
+     }
+diff --git a/src/gpu/d3d12/SDL_gpu_d3d12.c b/src/gpu/d3d12/SDL_gpu_d3d12.c
+index 5afc02f..c10afd3 100644
+--- a/src/gpu/d3d12/SDL_gpu_d3d12.c
++++ b/src/gpu/d3d12/SDL_gpu_d3d12.c
+@@ -64,9 +64,16 @@
+         SDL_SetError(fmt, msg);                           \
+     } while (0)
+ 
++#ifdef SDL_PLATFORM_WINRT
++static SDL_AtomicInt D3D12_WINRT_Said;
++#define D3D12_SAYS(renderer) ((renderer)->debug_mode || SDL_AddAtomicInt(&D3D12_WINRT_Said, 1) < 40)
++#else
++#define D3D12_SAYS(renderer) ((renderer)->debug_mode)
++#endif
++
+ #define SET_ERROR_AND_RETURN(fmt, msg, ret)               \
+     do {                                                  \
+-        if (renderer->debug_mode) {                       \
++        if (D3D12_SAYS(renderer)) {                       \
+             SDL_LogError(SDL_LOG_CATEGORY_GPU, fmt, msg); \
+         }                                                 \
+         SDL_SetError(fmt, msg);                           \
+@@ -133,6 +140,46 @@
+ 
+ // Function Pointer Signatures
+ typedef HRESULT (WINAPI *pfnCreateDXGIFactory1)(const GUID *riid, void **ppFactory);
++#ifdef SDL_PLATFORM_WINRT
++/* UMVC2: SDL_GPU on UWP: an app loads by name only the DLLs of its own package, so these two are linked */
++#pragma comment(lib, "d3d12.lib")
++#pragma comment(lib, "dxgi.lib")
++extern HRESULT WINAPI CreateDXGIFactory1(REFIID riid, void **ppFactory);
++static SDL_SharedObject *D3D12_WINRT_LoadObject(const char *name)
++{
++    static char d3d12, dxgi;
++    if (SDL_strcmp(name, D3D12_DLL) == 0) {
++        return (SDL_SharedObject *)&d3d12;
++    }
++    if (SDL_strcmp(name, DXGI_DLL) == 0) {
++        return (SDL_SharedObject *)&dxgi;
++    }
++    return NULL;
++}
++static SDL_FunctionPointer D3D12_WINRT_LoadFunction(SDL_SharedObject *object, const char *name)
++{
++    (void)object;
++    if (SDL_strcmp(name, D3D12_CREATE_DEVICE_FUNC) == 0) {
++        return (SDL_FunctionPointer)D3D12CreateDevice;
++    }
++    if (SDL_strcmp(name, D3D12_SERIALIZE_ROOT_SIGNATURE_FUNC) == 0) {
++        return (SDL_FunctionPointer)D3D12SerializeRootSignature;
++    }
++    if (SDL_strcmp(name, CREATE_DXGI_FACTORY1_FUNC) == 0) {
++        return (SDL_FunctionPointer)CreateDXGIFactory1;
++    }
++    if (SDL_strcmp(name, D3D12_GET_DEBUG_INTERFACE_FUNC) == 0) {
++        return (SDL_FunctionPointer)D3D12GetDebugInterface; /* a console in developer mode has the debug layer too */
++    }
++    return NULL; /* the Agility SDK: the callers go on without it */
++}
++#define SDL_LoadObject       D3D12_WINRT_LoadObject
++#define SDL_LoadFunction     D3D12_WINRT_LoadFunction
++#define SDL_UnloadObject(so) ((void)(so))
++#ifndef IUnknown_QueryInterface
++#define IUnknown_QueryInterface(This, riid, out) ((This)->lpVtbl->QueryInterface(This, riid, out))
++#endif
++#endif
+ typedef HRESULT (WINAPI *pfnDXGIGetDebugInterface)(const GUID *riid, void **ppDebug);
+ 
+ #ifdef USE_PIX_RUNTIME
+@@ -857,6 +904,10 @@ typedef struct D3D12WindowData
+     Uint32 width;
+     Uint32 height;
+     bool needsSwapchainRecreate;
++#ifdef SDL_PLATFORM_WINRT
++    HANDLE frameLatency;
++    Uint32 frameLatencyOwed;
++#endif
+ } D3D12WindowData;
+ 
+ typedef struct D3D12PresentData
+@@ -1253,11 +1304,98 @@ typedef HRESULT (D3DAPI* PFN_D3D12_XBOX_CREATE_DEVICE)(_In_opt_ IGraphicsUnknown
+ 
+ // Logging
+ 
++#ifdef SDL_PLATFORM_WINRT
++static void D3D12_WINRT_SayStored(D3D12Renderer *renderer)
++{
++    ID3D12InfoQueue *queue = NULL;
++    if (!renderer->debug_mode || !renderer->device ||
++        FAILED(ID3D12Device_QueryInterface(renderer->device, D3D_GUID(D3D_IID_ID3D12InfoQueue), (void **)&queue))) {
++        return;
++    }
++    UINT64 n = ID3D12InfoQueue_GetNumStoredMessages(queue);
++    for (UINT64 i = 0; i < n; i += 1) {
++        SIZE_T size = 0;
++        if (FAILED(ID3D12InfoQueue_GetMessage(queue, i, NULL, &size)) || size == 0) {
++            continue;
++        }
++        D3D12_MESSAGE *message = (D3D12_MESSAGE *)SDL_malloc(size);
++        if (message && SUCCEEDED(ID3D12InfoQueue_GetMessage(queue, i, message, &size))) {
++            SDL_LogError(SDL_LOG_CATEGORY_GPU, "D3D12 stored #%d (severity %d): %s", (int)message->ID, (int)message->Severity, message->pDescription);
++        }
++        SDL_free(message);
++    }
++    ID3D12InfoQueue_ClearStoredMessages(queue);
++    ID3D12InfoQueue_Release(queue);
++}
++
++/* The app may leave a function in a property of SDL's for when the GPU is lost or stops for good: an Xbox does it now and
++ * then to a game that starts just as the console ends another one, and nothing of the device serves after that. It may
++ * not come back. */
++static void D3D12_WINRT_GiveUp(const char *why)
++{
++    typedef void (SDLCALL *GiveUp)(const char *why);
++    GiveUp app = (GiveUp)SDL_GetPointerProperty(SDL_GetGlobalProperties(), "umvc2.gpu.give_up", NULL);
++    if (app) {
++        app(why);
++    }
++}
++
++static void D3D12_WINRT_LookForLoss(D3D12Renderer *renderer, const char *where)
++{
++    static bool lost;
++    HRESULT why;
++    if (lost || !renderer->device) {
++        return;
++    }
++    why = ID3D12Device_GetDeviceRemovedReason(renderer->device);
++    if (FAILED(why)) {
++        char text[64];
++        lost = true;
++        SDL_LogError(SDL_LOG_CATEGORY_GPU, "D3D12: the device is lost " HRESULT_FMT ": %s", why, where);
++        SDL_snprintf(text, sizeof(text), "was lost " HRESULT_FMT, why);
++        D3D12_WINRT_GiveUp(text);
++    }
++}
++
++/* MVC2_GPUBREAK=lost:900 or stopped:900: to try the above, at that submission */
++static void D3D12_WINRT_Break(D3D12Renderer *renderer)
++{
++    static const IID device_5 = { 0x8b4f173b, 0x2fea, 0x4b80, { 0x8f, 0x58, 0x43, 0x07, 0x19, 0x1a, 0xb9, 0x5d } };
++    static int when = -1;
++    static bool stop;
++    if (when < 0) {
++        const char *how = SDL_getenv("MVC2_GPUBREAK");
++        const char *at = how ? SDL_strchr(how, ':') : NULL;
++        when = at ? SDL_atoi(at + 1) : 0;
++        stop = how && SDL_strncmp(how, "stopped", 7) == 0;
++    }
++    if (when == 0 || --when != 0) {
++        return;
++    }
++    SDL_LogError(SDL_LOG_CATEGORY_GPU, "D3D12: MVC2_GPUBREAK, %s", stop ? "the GPU stops here" : "the device is lost here");
++    if (stop) {
++        ID3D12Fence *never = NULL;
++        if (SUCCEEDED(ID3D12Device_CreateFence(renderer->device, 0, D3D12_FENCE_FLAG_NONE, D3D_GUID(D3D_IID_ID3D12Fence), (void **)&never))) {
++            ID3D12CommandQueue_Wait(renderer->commandQueue, never, 1);
++        }
++    } else {
++        ID3D12Device5 *device = NULL;
++        if (SUCCEEDED(ID3D12Device_QueryInterface(renderer->device, D3D_GUID(device_5), (void **)&device))) {
++            ID3D12Device5_RemoveDevice(device);
++        }
++    }
++}
++#endif
++
+ static void D3D12_INTERNAL_SetError(
+     D3D12Renderer *renderer,
+     const char *msg,
+     HRESULT res)
+ {
++#ifdef SDL_PLATFORM_WINRT
++    D3D12_WINRT_SayStored(renderer);
++    D3D12_WINRT_LookForLoss(renderer, msg);
++#endif
+     #define MAX_ERROR_LEN 1024 // FIXME: Arbitrary!
+ 
+     // Buffer for text, ensure space for \0 terminator after buffer
+@@ -1282,7 +1420,7 @@ static void D3D12_INTERNAL_SetError(
+ 
+     // No message? Screw it, just post the code.
+     if (dwChars == 0) {
+-        if (renderer->debug_mode) {
++        if (D3D12_SAYS(renderer)) {
+             SDL_LogError(SDL_LOG_CATEGORY_GPU, "%s! Error Code: " HRESULT_FMT, msg, res);
+         }
+         SDL_SetError("%s! Error Code: " HRESULT_FMT, msg, res);
+@@ -1304,7 +1442,7 @@ static void D3D12_INTERNAL_SetError(
+     // Ensure null-terminated string
+     wszMsgBuff[dwChars] = '\0';
+ 
+-    if (renderer->debug_mode) {
++    if (D3D12_SAYS(renderer)) {
+         SDL_LogError(SDL_LOG_CATEGORY_GPU, "%s! Error Code: %s " HRESULT_FMT, msg, wszMsgBuff, res);
+     }
+     SDL_SetError("%s! Error Code: %s " HRESULT_FMT, msg, wszMsgBuff, res);
+@@ -6926,13 +7064,17 @@ static bool D3D12_INTERNAL_ResizeSwapchain(
+     }
+ 
+     // Resize the swapchain
++    UINT swapchainFlags = renderer->supportsTearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
++#ifdef SDL_PLATFORM_WINRT
++    swapchainFlags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT; // the same as at its creation
++#endif
+     HRESULT res = IDXGISwapChain_ResizeBuffers(
+         windowData->swapchain,
+         0, // Keep buffer count the same
+         0, // use client window width
+         0, // use client window height
+         DXGI_FORMAT_UNKNOWN, // Keep the old format
+-        renderer->supportsTearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
++        swapchainFlags);
+     CHECK_D3D12_ERROR_AND_RETURN("Could not resize swapchain buffers", false);
+ 
+     // Create texture object for the swapchain
+@@ -6974,6 +7116,12 @@ static void D3D12_INTERNAL_DestroySwapchain(
+         SDL_free(windowData->textureContainers[i].textures);
+     }
+ 
++#ifdef SDL_PLATFORM_WINRT
++    if (windowData->frameLatency) {
++        CloseHandle(windowData->frameLatency);
++        windowData->frameLatency = NULL;
++    }
++#endif
+     IDXGISwapChain_Release(windowData->swapchain);
+     windowData->swapchain = NULL;
+ }
+@@ -6984,17 +7132,23 @@ static bool D3D12_INTERNAL_CreateSwapchain(
+     SDL_GPUSwapchainComposition swapchainComposition,
+     SDL_GPUPresentMode presentMode)
+ {
++#ifdef SDL_PLATFORM_WINRT
++    IUnknown *dxgiHandle;
++#else
+     HWND dxgiHandle;
+-    DXGI_SWAP_CHAIN_DESC1 swapchainDesc;
+     DXGI_SWAP_CHAIN_FULLSCREEN_DESC fullscreenDesc;
+-    DXGI_FORMAT swapchainFormat;
+     IDXGIFactory1 *pParent;
++#endif
++    DXGI_SWAP_CHAIN_DESC1 swapchainDesc;
++    DXGI_FORMAT swapchainFormat;
+     IDXGISwapChain1 *swapchain;
+     IDXGISwapChain3 *swapchain3;
+     HRESULT res;
+ 
+     // Get the DXGI handle
+-#ifdef _WIN32
++#ifdef SDL_PLATFORM_WINRT
++    dxgiHandle = (IUnknown *)SDL_GetPointerProperty(SDL_GetWindowProperties(windowData->window), SDL_PROP_WINDOW_WINRT_WINDOW_POINTER, NULL);
++#elif defined(_WIN32)
+     dxgiHandle = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(windowData->window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+ #else
+     dxgiHandle = (HWND)windowData->window;
+@@ -7004,6 +7158,11 @@ static bool D3D12_INTERNAL_CreateSwapchain(
+ 
+     // Min swapchain image count is 2
+     windowData->swapchainTextureCount = SDL_clamp(renderer->allowedFramesInFlight, 2, 3);
++#ifdef SDL_PLATFORM_WINRT
++    /* With two, an Xbox may leave the GPU waiting for good for one to draw on: as its animation of the app's start ends,
++     * the system holds one and the display the other. */
++    windowData->swapchainTextureCount = 3;
++#endif
+ 
+     // Initialize the swapchain buffer descriptor
+     swapchainDesc.Width = 0;  // use client window width
+@@ -7015,28 +7174,52 @@ static bool D3D12_INTERNAL_CreateSwapchain(
+     swapchainDesc.BufferCount = windowData->swapchainTextureCount;
+     swapchainDesc.Scaling = DXGI_SCALING_NONE;
+     swapchainDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
++#ifdef SDL_PLATFORM_WINRT
++    {
++        int width, height;
++        SDL_GetWindowSizeInPixels(windowData->window, &width, &height);
++        swapchainDesc.Width = width;
++        swapchainDesc.Height = height;
++    }
++#endif
+     swapchainDesc.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
+     swapchainDesc.Flags = 0;
+     swapchainDesc.Stereo = 0;
+ 
++#ifndef SDL_PLATFORM_WINRT
+     // Initialize the fullscreen descriptor (if needed)
+     fullscreenDesc.RefreshRate.Numerator = 0;
+     fullscreenDesc.RefreshRate.Denominator = 0;
+     fullscreenDesc.ScanlineOrdering = DXGI_MODE_SCANLINE_ORDER_UNSPECIFIED;
+     fullscreenDesc.Scaling = DXGI_MODE_SCALING_UNSPECIFIED;
+     fullscreenDesc.Windowed = true;
++#endif
+ 
+     if (renderer->supportsTearing) {
+         swapchainDesc.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+     } else {
+         swapchainDesc.Flags = 0;
+     }
++#ifdef SDL_PLATFORM_WINRT
++    swapchainDesc.Flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
++#endif
+ 
+-#ifndef SDL_PLATFORM_WINRT
++#ifdef SDL_PLATFORM_WINRT
++    if (dxgiHandle == NULL) {
++        SET_STRING_ERROR_AND_RETURN("The window has no CoreWindow", false);
++    }
++    // Create the swapchain!
++    res = IDXGIFactory4_CreateSwapChainForCoreWindow(
++        renderer->factory,
++        (IUnknown *)renderer->commandQueue,
++        dxgiHandle,
++        &swapchainDesc,
++        NULL,
++        &swapchain);
++#else
+     if (!IsWindow(dxgiHandle)) {
+         return false;
+     }
+-#endif
+ 
+     // Create the swapchain!
+     res = IDXGIFactory4_CreateSwapChainForHwnd(
+@@ -7047,6 +7230,7 @@ static bool D3D12_INTERNAL_CreateSwapchain(
+         &fullscreenDesc,
+         NULL,
+         &swapchain);
++#endif
+     CHECK_D3D12_ERROR_AND_RETURN("Could not create swapchain", false);
+ 
+     res = IDXGISwapChain1_QueryInterface(
+@@ -7063,6 +7247,7 @@ static bool D3D12_INTERNAL_CreateSwapchain(
+             SwapchainCompositionToColorSpace[swapchainComposition]);
+     }
+ 
++#ifndef SDL_PLATFORM_WINRT /* a CoreWindow has no such association */
+     /*
+      * The swapchain's parent is a separate factory from the factory that
+      * we used to create the swapchain, and only that parent can be used to
+@@ -7095,12 +7280,21 @@ static bool D3D12_INTERNAL_CreateSwapchain(
+         // We're done with the parent now
+         IDXGIFactory1_Release(pParent);
+     }
++#endif
+ 
+     IDXGISwapChain3_GetDesc1(swapchain3, &swapchainDesc);
+     CHECK_D3D12_ERROR_AND_RETURN("Failed to retrieve swapchain descriptor!", false);
+ 
+     // Initialize the swapchain data
+     windowData->swapchain = swapchain3;
++#ifdef SDL_PLATFORM_WINRT
++    // One frame in the queue: the third image is not there to add latency
++    windowData->frameLatencyOwed = 0;
++    windowData->frameLatency = NULL;
++    if (SUCCEEDED(IDXGISwapChain3_SetMaximumFrameLatency(swapchain3, 1))) {
++        windowData->frameLatency = IDXGISwapChain3_GetFrameLatencyWaitableObject(swapchain3);
++    }
++#endif
+     windowData->present_mode = presentMode;
+     windowData->swapchainComposition = swapchainComposition;
+     windowData->swapchainColorSpace = SwapchainCompositionToColorSpace[swapchainComposition];
+@@ -7627,6 +7821,23 @@ static bool D3D12_INTERNAL_AcquireSwapchainTexture(
+         *swapchainTextureHeight = windowData->height;
+     }
+ 
++#ifdef SDL_PLATFORM_WINRT
++    // Until the display has taken the frame before, but never for long: there is a third image to draw on
++    if (windowData->frameLatency && windowData->present_mode == SDL_GPU_PRESENTMODE_VSYNC) {
++        if (WaitForSingleObject(windowData->frameLatency, block ? 100 : 0) == WAIT_TIMEOUT) {
++            if (!block) {
++                return true;
++            }
++            windowData->frameLatencyOwed += 1;
++            if (D3D12_SAYS(renderer)) {
++                SDL_LogError(SDL_LOG_CATEGORY_GPU, "D3D12: the display has not taken the last frame in 100 ms (%u owed)", (unsigned)windowData->frameLatencyOwed);
++            }
++        } else if (windowData->frameLatencyOwed > 0 && WaitForSingleObject(windowData->frameLatency, 0) == WAIT_OBJECT_0) {
++            windowData->frameLatencyOwed -= 1; // the late one came: back to one frame in the queue
++        }
++    }
++#endif
++
+     if (windowData->inFlightFences[windowData->frameCounter] != NULL) {
+         if (block) {
+             // In VSYNC mode, block until the least recent presented frame is done
+@@ -8103,6 +8314,9 @@ static bool D3D12_Submit(
+             presentFlags);
+         if (FAILED(res)) {
+             result = false;
++#ifdef SDL_PLATFORM_WINRT
++            D3D12_INTERNAL_SetError(renderer, "Could not present", res);
++#endif
+         }
+ 
+         ID3D12Resource_Release(windowData->textureContainers[presentData->swapchainImageIndex].activeTexture->resource);
+@@ -8131,6 +8345,11 @@ static bool D3D12_Submit(
+ 
+     D3D12_INTERNAL_PerformPendingDestroys(renderer);
+ 
++#ifdef SDL_PLATFORM_WINRT
++    D3D12_WINRT_SayStored(renderer);
++    D3D12_WINRT_LookForLoss(renderer, "after a submission");
++    D3D12_WINRT_Break(renderer);
++#endif
+     SDL_UnlockMutex(renderer->submitLock);
+ 
+     return result;
+@@ -8245,11 +8464,43 @@ static bool D3D12_WaitForFences(
+         events[i] = fence->event;
+     }
+ 
++#ifdef SDL_PLATFORM_WINRT
++    DWORD waitResult;
++    for (Uint32 turn = 1;; turn += 1) {
++        Uint32 done = 0;
++        waitResult = WaitForMultipleObjects(numFences, events, waitAll, 250);
++        if (waitResult != WAIT_TIMEOUT) {
++            break;
++        }
++        for (Uint32 i = 0; i < numFences; i += 1) {
++            done += ID3D12Fence_GetCompletedValue(((D3D12Fence *)fences[i])->handle) != D3D12_FENCE_UNSIGNALED_VALUE;
++        }
++        if (waitAll ? done == numFences : done > 0) {
++            SDL_LogError(SDL_LOG_CATEGORY_GPU, "D3D12: a fence was done without its event (%u ms)", (unsigned)turn * 250);
++            waitResult = WAIT_OBJECT_0;
++            break;
++        }
++        if (turn == 4 || turn % 40 == 0) {
++            SDL_LogError(SDL_LOG_CATEGORY_GPU, "D3D12: %u ms waiting for the GPU, %u of %u fences done, the device " HRESULT_FMT,
++                (unsigned)turn * 250, (unsigned)done, (unsigned)numFences, ID3D12Device_GetDeviceRemovedReason(renderer->device));
++            for (Uint32 i = 0; i < renderer->submittedCommandBufferCount; i += 1) {
++                D3D12CommandBuffer *waiting = renderer->submittedCommandBuffers[i];
++                SDL_LogError(SDL_LOG_CATEGORY_GPU, "D3D12:   submitted %p: %u to present, its fence at %u%s", (void *)waiting,
++                    (unsigned)waiting->presentDataCount, (unsigned)ID3D12Fence_GetCompletedValue(waiting->inFlightFence->handle),
++                    (SDL_GPUFence *)waiting->inFlightFence == fences[0] ? ", waited for" : "");
++            }
++        }
++        if (turn == 20) {
++            D3D12_WINRT_GiveUp("has stopped");
++        }
++    }
++#else
+     DWORD waitResult = WaitForMultipleObjects(
+         numFences,
+         events,
+         waitAll,
+         INFINITE);
++#endif
+ 
+     if (waitResult == WAIT_FAILED) {
+         SDL_UnlockMutex(renderer->submitLock);
+diff --git a/src/thread/stdcpp/SDL_syscond.cpp b/src/thread/stdcpp/SDL_syscond.cpp
+index f9f45d7..907e37c 100644
+--- a/src/thread/stdcpp/SDL_syscond.cpp
++++ b/src/thread/stdcpp/SDL_syscond.cpp
+@@ -30,7 +30,7 @@ extern "C" {
+ 
+ #include "SDL_sysmutex_c.h"
+ 
+-struct SDL_Condition
++struct SDL_Condition : SDL_FromItsMemory /* UMVC2: from SDL's own memory */
+ {
+     std::condition_variable_any cpp_cond;
+ };
+diff --git a/src/thread/stdcpp/SDL_sysmutex_c.h b/src/thread/stdcpp/SDL_sysmutex_c.h
+index c18f987..3366a6a 100644
+--- a/src/thread/stdcpp/SDL_sysmutex_c.h
++++ b/src/thread/stdcpp/SDL_sysmutex_c.h
+@@ -22,7 +22,26 @@
+ 
+ #include <mutex>
+ 
+-struct SDL_Mutex
++#include <new>
++
++/* UMVC2: from SDL's own memory: a program can ask for them below 4 GB (SDL_SetMemoryFunctions) */
++struct SDL_FromItsMemory
++{
++    static void *operator new(size_t size)
++    {
++        void *p = SDL_malloc(size);
++        if (!p) {
++            throw std::bad_alloc();
++        }
++        return p;
++    }
++    static void operator delete(void *p)
++    {
++        SDL_free(p);
++    }
++};
++
++struct SDL_Mutex : SDL_FromItsMemory
+ {
+     std::recursive_mutex cpp_mutex;
+ };
+diff --git a/src/thread/stdcpp/SDL_sysrwlock.cpp b/src/thread/stdcpp/SDL_sysrwlock.cpp
+index b8a9714..29e4293 100644
+--- a/src/thread/stdcpp/SDL_sysrwlock.cpp
++++ b/src/thread/stdcpp/SDL_sysrwlock.cpp
+@@ -24,7 +24,9 @@
+ #include <system_error>
+ #include <Windows.h>
+ 
+-struct SDL_RWLock
++#include "SDL_sysmutex_c.h"
++
++struct SDL_RWLock : SDL_FromItsMemory /* UMVC2: from SDL's own memory */
+ {
+     std::shared_mutex cpp_mutex;
+     SDL_ThreadID write_owner;
+diff --git a/src/video/winrt/SDL_winrtkeyboard.cpp b/src/video/winrt/SDL_winrtkeyboard.cpp
+index 9b86020..1305827 100644
+--- a/src/video/winrt/SDL_winrtkeyboard.cpp
++++ b/src/video/winrt/SDL_winrtkeyboard.cpp
+@@ -62,18 +62,18 @@ void WINRT_ProcessAcceleratorKeyActivated(Windows::UI::Core::AcceleratorKeyEvent
+ {
+     using namespace Windows::UI::Core;
+ 
+-    Uint8 state;
++    bool state; /* UMVC2: true is down */
+     SDL_Scancode code;
+     Uint16 rawcode = 0;
+ 
+     switch (args->EventType) {
+     case CoreAcceleratorKeyEventType::SystemKeyDown:
+     case CoreAcceleratorKeyEventType::KeyDown:
+-        state = 0;
++        state = true;
+         break;
+     case CoreAcceleratorKeyEventType::SystemKeyUp:
+     case CoreAcceleratorKeyEventType::KeyUp:
+-        state = 1;
++        state = false;
+         break;
+     default:
+         return;
+diff --git a/src/video/winrt/SDL_winrtvideo.cpp b/src/video/winrt/SDL_winrtvideo.cpp
+index 5e832c9..4df9d16 100644
+--- a/src/video/winrt/SDL_winrtvideo.cpp
++++ b/src/video/winrt/SDL_winrtvideo.cpp
+@@ -104,6 +104,7 @@ SDL_Window *WINRT_GlobalSDLWindow = NULL;
+ 
+ static int WINRT_CachedOutputWidth;
+ static int WINRT_CachedOutputHeight;
++static double WINRT_CachedRefreshRate; /* UMVC2: the display's refresh rate */
+ static bool WINRT_CachedOutputValid;
+ static bool WINRT_CachedUsingDisplayResolution;
+ static bool WINRT_CachedDisplayModeQueryFailed;
+@@ -209,6 +210,8 @@ static void WINRT_ResolveOutputSize(void)
+             if (mode != nullptr) {
+                 display_w = (Uint32)mode->ResolutionWidthInRawPixels;
+                 display_h = (Uint32)mode->ResolutionHeightInRawPixels;
++                WINRT_CachedRefreshRate = mode->RefreshRate;
++                SDL_Log("WinRT: the display is at %ux%u, %.3f Hz", (unsigned)display_w, (unsigned)display_h, mode->RefreshRate);
+             }
+         }
+     } catch (...) {
+@@ -257,6 +260,11 @@ static void WINRT_ApplyOutputSizeToPrimaryDisplay(SDL_VideoDevice *_this)
+     const int oh = WINRT_CachedOutputHeight;
+     display->desktop_mode.w = ow;
+     display->desktop_mode.h = oh;
++    if (WINRT_CachedRefreshRate > 0) {
++        display->desktop_mode.refresh_rate = (float)WINRT_CachedRefreshRate;
++        display->desktop_mode.refresh_rate_numerator = (int)(WINRT_CachedRefreshRate * 1000 + 0.5);
++        display->desktop_mode.refresh_rate_denominator = 1000;
++    }
+     for (int i = 0; i < display->num_fullscreen_modes; ++i) {
+         SDL_DisplayMode *m = &display->fullscreen_modes[i];
+         m->w = SDL_min(m->w, ow);
