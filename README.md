@@ -13,13 +13,15 @@ save as on a PC. The one thing it does not have is online play.
 
 ## Which console this was tested on
 
-**An Xbox Series S and an Xbox Series X**, both in Developer Mode, and not to the same extent:
+**An Xbox Series S and an Xbox Series X**, both in Developer Mode. On 2026-12-27 it was played with a controller on both, and it runs
+well:
 
-- **Series S** — played with a controller on 2026-12-27, two matches of about two minutes each, and it runs well.
-- **Series X** — **only driven from a computer**. Nobody has played it there holding a controller, nor listened to it.
+- **Series S** — two matches of about two minutes each.
+- **Series X** — a match of about two minutes, and the start of another.
 
-That same way, on both, it has gone through its menus, the four new fighters and the 28 stages, and what came out was compared with the
-PC program's: the pictures, the sound and the save. If you play it on a Series X, [say so here](https://github.com/jajdp/umvc2-xbox/issues/1).
+On both, driven from a computer, it has also gone through its menus, the four new fighters and the 28 stages, and what came out was
+compared with the PC program's: the pictures, the sound and the save. What is still to be tried is
+[in this issue](https://github.com/jajdp/umvc2-xbox/issues/2): if you try any of it, say so there.
 
 ## What is here
 

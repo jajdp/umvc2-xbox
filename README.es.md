@@ -14,14 +14,14 @@ un PC. Lo único que no tiene es el juego en línea.
 
 ## En qué consola se probó
 
-**En una Xbox Series S y en una Xbox Series X**, las dos en modo desarrollador, y no igual de a fondo:
+**En una Xbox Series S y en una Xbox Series X**, las dos en modo desarrollador. El 2026-12-27 se jugó con mando en las dos, y va bien:
 
-- **Series S** — jugado con mando el 2026-12-27, dos peleas de unos dos minutos cada una, y va bien.
-- **Series X** — **solo manejado desde un ordenador**. Nadie lo ha jugado ahí con un mando en las manos, ni lo ha oído.
+- **Series S** — dos peleas de unos dos minutos cada una.
+- **Series X** — una pelea de unos dos minutos, y el comienzo de otra.
 
-De esa misma forma, en las dos, ha pasado por sus menús, los cuatro luchadores nuevos y los 28 escenarios, y lo que salió se comparó con
-lo del programa de PC: las imágenes, el sonido y la partida. Si lo juegas en una Series X,
-[dilo aquí](https://github.com/jajdp/umvc2-xbox/issues/1).
+En las dos, manejado desde un ordenador, ha pasado además por sus menús, los cuatro luchadores nuevos y los 28 escenarios, y lo que
+salió se comparó con lo del programa de PC: las imágenes, el sonido y la partida. Lo que falta por probar está
+[en esta incidencia](https://github.com/jajdp/umvc2-xbox/issues/2): si pruebas algo de eso, dilo ahí.
 
 ## Qué hay aquí
 

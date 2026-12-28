@@ -197,7 +197,7 @@ has not been installed: that console had no room left.
 
 | What was checked | The recipe's, on a Series S | The one played, on a Series S | The one played, on a Series X |
 |---|---|---|---|
-| Played with a controller by a person | No | Two matches | **No** |
+| Played with a controller by a person | No | Two matches | A match, and the start of another |
 | The same buttons as on a PC: a match and the four new fighters. 20 screenshots, the sound and the save | The same | The same | The same |
 | The 28 stages: 29 screenshots and the sound | The same | The same, but for 8 seconds of music, which on a PC also change from one time to the next | The same |
 | Ten minutes of Versus, with both players pressing at random | The same, and no picture over 16.7 ms while fighting | The same, and no picture over 16.7 ms | Not tried |

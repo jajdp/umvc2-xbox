@@ -2,6 +2,16 @@
 
 All notable changes to this recipe. Dates are `YYYY-MM-DD`.
 
+## 1.0.1 — 2026-12-27
+
+Only the documentation changes: coming from 1.0.0, there is nothing to do.
+
+### Changed
+
+- It has now been played with a controller on a Series X too, and it runs well: a match of about two minutes, and the start of another.
+  The game's own log of that match says 59.9 FPS, with one picture late out of 7,428. What was played is not the package that comes out
+  of the recipe, but one with the same code: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md#how-this-was-verified) says how they differ.
+
 ## 1.0.0 — 2026-12-27
 
 First release, for Ultimate Marvel vs. Capcom 2 0.3.3.

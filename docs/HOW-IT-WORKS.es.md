@@ -198,7 +198,7 @@ instalado: a esa consola no le quedaba sitio.
 
 | Qué se comprobó | El de la receta, en una Series S | El que se jugó, en una Series S | El que se jugó, en una Series X |
 |---|---|---|---|
-| Jugado con mando por una persona | No | Dos peleas | **No** |
+| Jugado con mando por una persona | No | Dos peleas | Una pelea, y el comienzo de otra |
 | Los mismos botones que en un PC: una pelea y los cuatro luchadores nuevos. 20 capturas, el sonido y la partida | Igual | Igual | Igual |
 | Los 28 escenarios: 29 capturas y el sonido | Igual | Igual, salvo 8 segundos de música, que en un PC también cambian de una vez a otra | Igual |
 | Diez minutos de Versus, con los dos jugadores pulsando al azar | Igual, y ningún fotograma de más de 16,7 ms en las peleas | Igual, y ningún fotograma de más de 16,7 ms | Sin probar |
