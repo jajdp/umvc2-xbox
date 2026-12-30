@@ -1,0 +1,56 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Marvel vs. Capcom 2: New Age of Heroes",
+  "wikidata": "Q383700",
+  "system": "Dreamcast",
+  "type": "port",
+  "original": {
+    "region": "USA",
+    "serial": "T-1212N",
+    "files": [
+      {
+        "name": "1ST_READ.BIN",
+        "sha1": "b0c3604e3494b12f751793a74fc9b494ed67a30c",
+        "crc32": "84c6af93",
+        "size": 1809817
+      }
+    ]
+  },
+  "project": "Ultimate Marvel vs. Capcom 2 for Xbox (UWP port)",
+  "status": "playable",
+  "targets": [
+    "Xbox Series"
+  ],
+  "toolchain": "Sdl3",
+  "approach": "UWP port of UMVC2: the same C code, built for 64 bits with 32-bit pointers; picture, sound and controllers with SDL3.",
+  "maintainers": [
+    {
+      "name": "jajdp",
+      "link": "https://github.com/jajdp"
+    }
+  ],
+  "links": [
+    {
+      "label": "Original project",
+      "url": "https://github.com/djultra64/UMVC2"
+    },
+    {
+      "label": "Decompilation it builds on",
+      "url": "https://github.com/gibletto/mvc2-naomi-dc"
+    }
+  ],
+  "help": [
+    "Finish Arcade mode, play with two people, and report how it went",
+    "Test custom music, and the discs in another format",
+    "Make it go on where it was when the console closes it in the background"
+  ],
+  "tags": [
+    "xbox",
+    "uwp",
+    "dev-mode",
+    "fighting",
+    "widescreen",
+    "60fps"
+  ],
+  "notes": "This is a port: the PC game is Ultimate Marvel vs. Capcom 2, by djultra64, on top of gibletto's decompilation. This repository has what the Xbox needs, as a recipe to build it, with no executables. You need two Dreamcast discs: Marvel vs. Capcom 2 (USA) and Capcom vs. SNK 2 (Japan). It is played with a controller on Series S and Series X, in 16:9 and at 59.94 FPS, with no online play. Still to do: the whole Arcade mode, and two players. If the console closes it in the background, it starts over."
+}
