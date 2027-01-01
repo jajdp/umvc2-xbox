@@ -59,6 +59,7 @@ These are the things that cost time. The recipe already deals with all of them:
 | 5 | On a Series S, a triple hyper combo arrives late: 32 ms, and there are 16.7 | The game counts beforehand how much there is to draw, and what goes past that console's budget is drawn smaller for a second |
 | 6 | Now and then, just after opening it, the picture freezes for good | Three images in the queue instead of two, and four seconds of waiting if the one before has just been closed. And if the console takes the GPU away, the game opens again by itself |
 | 7 | SDL3 for the console can wait forever as it opens the sound, and the game with it | It was waiting for a thread that was waiting for it. Our copy tells them apart |
+| 8 | On a Series S, everything is seen 17 ms later at times, or 33: from the start, or after coming back from Home | If the console took long to say that it had taken a picture, the next one went ahead without waiting, and stayed in the queue for good. Now it is not drawn until the console says so |
 
 [HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) has the detail, and [how it was checked](docs/HOW-IT-WORKS.md#how-this-was-verified).
 

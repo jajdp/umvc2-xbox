@@ -131,7 +131,7 @@ index 3ef3cb2..046d5f2 100644
          completion_semaphore = NULL;
      }
 diff --git a/src/gpu/d3d12/SDL_gpu_d3d12.c b/src/gpu/d3d12/SDL_gpu_d3d12.c
-index 5afc02f..c10afd3 100644
+index 5afc02f..530a3a5 100644
 --- a/src/gpu/d3d12/SDL_gpu_d3d12.c
 +++ b/src/gpu/d3d12/SDL_gpu_d3d12.c
 @@ -64,9 +64,16 @@
@@ -157,7 +157,7 @@ index 5afc02f..c10afd3 100644
  // Function Pointer Signatures
  typedef HRESULT (WINAPI *pfnCreateDXGIFactory1)(const GUID *riid, void **ppFactory);
 +#ifdef SDL_PLATFORM_WINRT
-+/* UMVC2: SDL_GPU on UWP: an app loads by name only the DLLs of its own package, so these two are linked */
++/* UMVC2: SDL_GPU en UWP: an app loads by name only the DLLs of its own package, so these two are linked */
 +#pragma comment(lib, "d3d12.lib")
 +#pragma comment(lib, "dxgi.lib")
 +extern HRESULT WINAPI CreateDXGIFactory1(REFIID riid, void **ppFactory);
@@ -199,18 +199,22 @@ index 5afc02f..c10afd3 100644
  typedef HRESULT (WINAPI *pfnDXGIGetDebugInterface)(const GUID *riid, void **ppDebug);
  
  #ifdef USE_PIX_RUNTIME
-@@ -857,6 +904,10 @@ typedef struct D3D12WindowData
+@@ -857,6 +904,14 @@ typedef struct D3D12WindowData
      Uint32 width;
      Uint32 height;
      bool needsSwapchainRecreate;
 +#ifdef SDL_PLATFORM_WINRT
-+    HANDLE frameLatency;
-+    Uint32 frameLatencyOwed;
++    HANDLE frameLatency;       // see D3D12_INTERNAL_WaitForTurn()
++    bool frameTurn;            // its notice has come, and the frame has not been handed over yet
++    int frameTries;            // waits without a notice, in a row
++    int framesWithoutNotice;   // frames handed over without one, in a row
++    int framesLate;            // frames handed over with more than one waiting, in a row
++    int framesLateEnough;      // how many of those before looking for a notice too many
 +#endif
  } D3D12WindowData;
  
  typedef struct D3D12PresentData
-@@ -1253,11 +1304,98 @@ typedef HRESULT (D3DAPI* PFN_D3D12_XBOX_CREATE_DEVICE)(_In_opt_ IGraphicsUnknown
+@@ -1253,11 +1308,98 @@ typedef HRESULT (D3DAPI* PFN_D3D12_XBOX_CREATE_DEVICE)(_In_opt_ IGraphicsUnknown
  
  // Logging
  
@@ -309,7 +313,7 @@ index 5afc02f..c10afd3 100644
      #define MAX_ERROR_LEN 1024 // FIXME: Arbitrary!
  
      // Buffer for text, ensure space for \0 terminator after buffer
-@@ -1282,7 +1420,7 @@ static void D3D12_INTERNAL_SetError(
+@@ -1282,7 +1424,7 @@ static void D3D12_INTERNAL_SetError(
  
      // No message? Screw it, just post the code.
      if (dwChars == 0) {
@@ -318,7 +322,7 @@ index 5afc02f..c10afd3 100644
              SDL_LogError(SDL_LOG_CATEGORY_GPU, "%s! Error Code: " HRESULT_FMT, msg, res);
          }
          SDL_SetError("%s! Error Code: " HRESULT_FMT, msg, res);
-@@ -1304,7 +1442,7 @@ static void D3D12_INTERNAL_SetError(
+@@ -1304,7 +1446,7 @@ static void D3D12_INTERNAL_SetError(
      // Ensure null-terminated string
      wszMsgBuff[dwChars] = '\0';
  
@@ -327,7 +331,7 @@ index 5afc02f..c10afd3 100644
          SDL_LogError(SDL_LOG_CATEGORY_GPU, "%s! Error Code: %s " HRESULT_FMT, msg, wszMsgBuff, res);
      }
      SDL_SetError("%s! Error Code: %s " HRESULT_FMT, msg, wszMsgBuff, res);
-@@ -6926,13 +7064,17 @@ static bool D3D12_INTERNAL_ResizeSwapchain(
+@@ -6926,13 +7068,17 @@ static bool D3D12_INTERNAL_ResizeSwapchain(
      }
  
      // Resize the swapchain
@@ -346,7 +350,7 @@ index 5afc02f..c10afd3 100644
      CHECK_D3D12_ERROR_AND_RETURN("Could not resize swapchain buffers", false);
  
      // Create texture object for the swapchain
-@@ -6974,6 +7116,12 @@ static void D3D12_INTERNAL_DestroySwapchain(
+@@ -6974,6 +7120,12 @@ static void D3D12_INTERNAL_DestroySwapchain(
          SDL_free(windowData->textureContainers[i].textures);
      }
  
@@ -359,7 +363,7 @@ index 5afc02f..c10afd3 100644
      IDXGISwapChain_Release(windowData->swapchain);
      windowData->swapchain = NULL;
  }
-@@ -6984,17 +7132,23 @@ static bool D3D12_INTERNAL_CreateSwapchain(
+@@ -6984,17 +7136,23 @@ static bool D3D12_INTERNAL_CreateSwapchain(
      SDL_GPUSwapchainComposition swapchainComposition,
      SDL_GPUPresentMode presentMode)
  {
@@ -386,7 +390,7 @@ index 5afc02f..c10afd3 100644
      dxgiHandle = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(windowData->window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
  #else
      dxgiHandle = (HWND)windowData->window;
-@@ -7004,6 +7158,11 @@ static bool D3D12_INTERNAL_CreateSwapchain(
+@@ -7004,6 +7162,11 @@ static bool D3D12_INTERNAL_CreateSwapchain(
  
      // Min swapchain image count is 2
      windowData->swapchainTextureCount = SDL_clamp(renderer->allowedFramesInFlight, 2, 3);
@@ -398,7 +402,7 @@ index 5afc02f..c10afd3 100644
  
      // Initialize the swapchain buffer descriptor
      swapchainDesc.Width = 0;  // use client window width
-@@ -7015,28 +7174,52 @@ static bool D3D12_INTERNAL_CreateSwapchain(
+@@ -7015,28 +7178,52 @@ static bool D3D12_INTERNAL_CreateSwapchain(
      swapchainDesc.BufferCount = windowData->swapchainTextureCount;
      swapchainDesc.Scaling = DXGI_SCALING_NONE;
      swapchainDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
@@ -453,7 +457,7 @@ index 5afc02f..c10afd3 100644
  
      // Create the swapchain!
      res = IDXGIFactory4_CreateSwapChainForHwnd(
-@@ -7047,6 +7230,7 @@ static bool D3D12_INTERNAL_CreateSwapchain(
+@@ -7047,6 +7234,7 @@ static bool D3D12_INTERNAL_CreateSwapchain(
          &fullscreenDesc,
          NULL,
          &swapchain);
@@ -461,7 +465,7 @@ index 5afc02f..c10afd3 100644
      CHECK_D3D12_ERROR_AND_RETURN("Could not create swapchain", false);
  
      res = IDXGISwapChain1_QueryInterface(
-@@ -7063,6 +7247,7 @@ static bool D3D12_INTERNAL_CreateSwapchain(
+@@ -7063,6 +7251,7 @@ static bool D3D12_INTERNAL_CreateSwapchain(
              SwapchainCompositionToColorSpace[swapchainComposition]);
      }
  
@@ -469,7 +473,7 @@ index 5afc02f..c10afd3 100644
      /*
       * The swapchain's parent is a separate factory from the factory that
       * we used to create the swapchain, and only that parent can be used to
-@@ -7095,12 +7280,21 @@ static bool D3D12_INTERNAL_CreateSwapchain(
+@@ -7095,12 +7284,25 @@ static bool D3D12_INTERNAL_CreateSwapchain(
          // We're done with the parent now
          IDXGIFactory1_Release(pParent);
      }
@@ -482,7 +486,11 @@ index 5afc02f..c10afd3 100644
      windowData->swapchain = swapchain3;
 +#ifdef SDL_PLATFORM_WINRT
 +    // One frame in the queue: the third image is not there to add latency
-+    windowData->frameLatencyOwed = 0;
++    windowData->frameTurn = false;
++    windowData->frameTries = 0;
++    windowData->framesWithoutNotice = 0;
++    windowData->framesLate = 0;
++    windowData->framesLateEnough = 20;
 +    windowData->frameLatency = NULL;
 +    if (SUCCEEDED(IDXGISwapChain3_SetMaximumFrameLatency(swapchain3, 1))) {
 +        windowData->frameLatency = IDXGISwapChain3_GetFrameLatencyWaitableObject(swapchain3);
@@ -491,41 +499,96 @@ index 5afc02f..c10afd3 100644
      windowData->present_mode = presentMode;
      windowData->swapchainComposition = swapchainComposition;
      windowData->swapchainColorSpace = SwapchainCompositionToColorSpace[swapchainComposition];
-@@ -7627,6 +7821,23 @@ static bool D3D12_INTERNAL_AcquireSwapchainTexture(
+@@ -7587,6 +7789,62 @@ static bool D3D12_WaitForSwapchain(
+     return true;
+ }
+ 
++#ifdef SDL_PLATFORM_WINRT
++/* One frame per notice. The display gives one each time it takes a frame, and a first one to begin with. A frame handed over
++ * without its notice stays in the queue for good: the notice comes later and is one too many, so from then on everything is seen
++ * one frame later. And the display is late now and then, above all on coming back from Home.
++ * False: there is no frame to draw on this time. */
++static bool D3D12_INTERNAL_WaitForTurn(D3D12Renderer *renderer, D3D12WindowData *windowData, bool block)
++{
++    if (windowData->frameTurn) {
++        return true;
++    }
++    if (WaitForSingleObject(windowData->frameLatency, block ? 100 : 0) != WAIT_OBJECT_0) {
++        // Tries and not time: the console may stop the game half way through one
++        if (!block || ++windowData->frameTries < (windowData->framesWithoutNotice < 3 ? 10 : 50)) {
++            return false;
++        }
++        windowData->framesWithoutNotice += 1; // the notice may be lost: after a whole second, one is handed over all the same
++        if (D3D12_SAYS(renderer)) {
++            SDL_LogError(SDL_LOG_CATEGORY_GPU, "D3D12: no notice from the display in a whole second, and a frame is handed over all the same");
++        }
++    } else {
++        if (windowData->frameTries > 0 && D3D12_SAYS(renderer)) {
++            SDL_LogError(SDL_LOG_CATEGORY_GPU, "D3D12: the display took over %d ms to take a frame", windowData->frameTries * 100);
++        }
++        windowData->framesWithoutNotice = 0;
++        if (block && windowData->framesLate >= windowData->framesLateEnough) {
++            // The turn is in hand: a notice that comes now is one too many, and using it up without a frame shortens the queue
++            windowData->framesLate = 0;
++            if (WaitForSingleObject(windowData->frameLatency, 50) == WAIT_OBJECT_0) {
++                windowData->framesLateEnough = 20;
++                if (D3D12_SAYS(renderer)) {
++                    SDL_LogError(SDL_LOG_CATEGORY_GPU, "D3D12: there was a frame too many in the queue, and there no longer is");
++                }
++            } else {
++                windowData->framesLateEnough = SDL_min(windowData->framesLateEnough * 4, 5000); // it is not the queue: look less often
++            }
++        }
++    }
++    windowData->frameTries = 0;
++    windowData->frameTurn = true;
++    return true;
++}
++
++static void D3D12_INTERNAL_FrameHandedOver(D3D12WindowData *windowData)
++{
++    UINT last = 0;
++    DXGI_FRAME_STATISTICS shown;
++
++    windowData->frameTurn = false;
++    SDL_zero(shown);
++    if (SUCCEEDED(IDXGISwapChain3_GetLastPresentCount(windowData->swapchain, &last)) &&
++        SUCCEEDED(IDXGISwapChain3_GetFrameStatistics(windowData->swapchain, &shown)) && shown.PresentCount != 0) {
++        windowData->framesLate = last - shown.PresentCount > 1 ? windowData->framesLate + 1 : 0;
++    }
++}
++#endif
++
+ static bool D3D12_INTERNAL_AcquireSwapchainTexture(
+     bool block,
+     SDL_GPUCommandBuffer *commandBuffer,
+@@ -7627,6 +7885,13 @@ static bool D3D12_INTERNAL_AcquireSwapchainTexture(
          *swapchainTextureHeight = windowData->height;
      }
  
 +#ifdef SDL_PLATFORM_WINRT
-+    // Until the display has taken the frame before, but never for long: there is a third image to draw on
-+    if (windowData->frameLatency && windowData->present_mode == SDL_GPU_PRESENTMODE_VSYNC) {
-+        if (WaitForSingleObject(windowData->frameLatency, block ? 100 : 0) == WAIT_TIMEOUT) {
-+            if (!block) {
-+                return true;
-+            }
-+            windowData->frameLatencyOwed += 1;
-+            if (D3D12_SAYS(renderer)) {
-+                SDL_LogError(SDL_LOG_CATEGORY_GPU, "D3D12: the display has not taken the last frame in 100 ms (%u owed)", (unsigned)windowData->frameLatencyOwed);
-+            }
-+        } else if (windowData->frameLatencyOwed > 0 && WaitForSingleObject(windowData->frameLatency, 0) == WAIT_OBJECT_0) {
-+            windowData->frameLatencyOwed -= 1; // the late one came: back to one frame in the queue
-+        }
++    // Until the display has taken the frame before. While it has not, this one is not drawn
++    if (windowData->frameLatency && windowData->present_mode == SDL_GPU_PRESENTMODE_VSYNC && !D3D12_INTERNAL_WaitForTurn(renderer, windowData, block)) {
++        return true;
 +    }
 +#endif
 +
      if (windowData->inFlightFences[windowData->frameCounter] != NULL) {
          if (block) {
              // In VSYNC mode, block until the least recent presented frame is done
-@@ -8103,6 +8314,9 @@ static bool D3D12_Submit(
+@@ -8103,6 +8368,11 @@ static bool D3D12_Submit(
              presentFlags);
          if (FAILED(res)) {
              result = false;
 +#ifdef SDL_PLATFORM_WINRT
 +            D3D12_INTERNAL_SetError(renderer, "Could not present", res);
++        } else {
++            D3D12_INTERNAL_FrameHandedOver(windowData);
 +#endif
          }
  
          ID3D12Resource_Release(windowData->textureContainers[presentData->swapchainImageIndex].activeTexture->resource);
-@@ -8131,6 +8345,11 @@ static bool D3D12_Submit(
+@@ -8131,6 +8401,11 @@ static bool D3D12_Submit(
  
      D3D12_INTERNAL_PerformPendingDestroys(renderer);
  
@@ -537,7 +600,7 @@ index 5afc02f..c10afd3 100644
      SDL_UnlockMutex(renderer->submitLock);
  
      return result;
-@@ -8245,11 +8464,43 @@ static bool D3D12_WaitForFences(
+@@ -8245,11 +8520,43 @@ static bool D3D12_WaitForFences(
          events[i] = fence->event;
      }
  

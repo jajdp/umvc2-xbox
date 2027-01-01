@@ -59,6 +59,7 @@ Esto es lo que costó tiempo. La receta ya se ocupa de todo:
 | 5 | En una Series S, un triple hipercombo llega tarde: 32 ms, y hay 16,7 | El juego cuenta antes de dibujar cuánto hay, y lo que se pasa del presupuesto de esa consola se dibuja más pequeño durante un segundo |
 | 6 | De vez en cuando, recién abierto, la imagen se congela para siempre | Tres imágenes en la cola en vez de dos, y cuatro segundos de espera si se acaba de cerrar el anterior. Y si la consola le quita la gráfica, el juego se abre otra vez solo |
 | 7 | La SDL3 para la consola puede quedarse esperando para siempre al abrir el sonido, y el juego con ella | Esperaba a un hilo que la esperaba a ella. Nuestra copia los distingue |
+| 8 | En una Series S, a veces todo se ve 17 ms más tarde, o 33: desde el principio, o al volver de la pantalla de inicio | Si la consola tardaba en avisar de que había tomado una imagen, la siguiente se entregaba sin esperar, y se quedaba en la cola para siempre. Ahora no se dibuja hasta que llega el aviso |
 
 [HOW-IT-WORKS.es.md](docs/HOW-IT-WORKS.es.md) lo cuenta con detalle, y también [cómo se comprobó](docs/HOW-IT-WORKS.es.md#cómo-se-comprobó).
 

@@ -73,7 +73,8 @@ eso, en la parte del juego, el informe busca en la pila direcciones que vengan j
 |---|---|
 | SDL_GPU sobre Direct3D 12, en la ventana de una aplicación | Una aplicación no tiene ventana de escritorio |
 | `d3d12.lib` y `dxgi.lib`, enlazadas | Una aplicación solo puede cargar por su nombre las bibliotecas que vienen en su paquete |
-| Tres imágenes en la cola en vez de dos, un fotograma esperando como mucho, y 100 ms de espera como mucho | Con dos, la imagen se congelaba ([más abajo](#cuando-la-consola-le-quita-la-gráfica)) |
+| Tres imágenes en la cola en vez de dos | Con dos, la imagen se congelaba ([más abajo](#cuando-la-consola-le-quita-la-gráfica)) |
+| Un fotograma esperando, y nunca más | Cada uno de más se ve 17 ms más tarde ([más abajo](#un-fotograma-esperando-y-ninguno-más)) |
 | Le dice al juego si la gráfica se pierde, o si pasa 5 segundos sin avanzar | Para que el juego pueda abrirse otra vez |
 | Los cerrojos, con la memoria de la propia SDL3 | Salían de por encima de los 4 GB |
 | Cuántas veces por segundo cambia la pantalla | Decía 0, y el juego no sabía qué ritmo llevar |
@@ -124,6 +125,28 @@ Hay tres defensas:
 | **Esperar al anterior.** Cada segundo el juego apunta la hora en `umvc2-alive.bin`. Si el de antes seguía vivo hace menos de 4 segundos, espera lo que falte antes de tocar la gráfica | Nada en un arranque normal |
 | **Tres imágenes** en la cola | Con dos se congeló en 5 de 14 actualizaciones con el juego abierto. Con tres, en ninguna de 26 |
 | **Abrirse otra vez.** Si la gráfica se pierde, o pasa 5 segundos sin avanzar, el juego le pide a la consola que lo vuelva a abrir. Después de tres veces seguidas, a la cuarta se cierra | Probado a propósito, en las dos consolas |
+
+## Un fotograma esperando, y ninguno más
+
+Las tres imágenes de la cola están para tener dónde dibujar, no para hacer fila. La consola avisa cada vez que toma un fotograma, y el
+siguiente espera ese aviso, para que nunca haya más de uno esperando: desde que se lee el mando hasta que se ve en la pantalla pasan 33
+milisegundos, dos cambios de la pantalla.
+
+**Hasta la 1.0.1, si el aviso tardaba más de 100 milisegundos, el fotograma se entregaba sin él.** El aviso llegaba después, y sobraba:
+desde entonces esperaban dos fotogramas en vez de uno, o tres, y todo se veía 17 o 33 milisegundos más tarde. Pasaba en una Series S, a
+veces al abrir el juego y casi siempre al volver de la pantalla de inicio.
+
+**Ahora un fotograma no se dibuja sin su aviso.** Si en un segundo entero no llega ninguno, se entrega uno de todos modos, por si el aviso
+se ha perdido. Y si durante veinte fotogramas seguidos sigue habiendo uno de más, se gasta el aviso que sobra, y la cola vuelve a ser de
+uno.
+
+Medido el 2027-01-01. Lo que añaden el mando y el televisor no está contado:
+
+| Desde que se lee el mando hasta que se ve | Series S | Series X |
+|---|---|---|
+| La 1.0.1, recién abierta | 33 ms; en 4 aperturas de 8, 49 | De 20 a 33 ms |
+| La 1.0.1, cada vez que volvía de la pantalla de inicio, seis seguidas | 49, 66, 49, 49, 66 y 49 ms | 33 ms |
+| La 1.0.2, recién abierta, y después de lo mismo | 33 ms | 33 ms |
 
 ## Los discos
 
@@ -185,7 +208,14 @@ con un PC. Estos son los nuestros:
 
 **La receta.** El 2026-12-27 se siguió la guía entera desde una carpeta vacía, copiando sus órdenes una a una, hasta una pelea en una
 Series S: descargar, compilar, empaquetar, instalarlo, darle los dos discos, y actualizarlo con una partida hecha en un PC. Solo el
-certificado tenía otro nombre. Lo que se hace en el portal se hizo con las mismas peticiones que manda su página, no desde un navegador.
+certificado tenía otro nombre. Lo que se hace en el portal se hizo con las mismas peticiones que manda su página, no desde un navegador. Eso
+fue con la 1.0.0. El 2027-01-01, con la 1.0.2, se siguió otra vez desde una carpeta vacía, hasta el paquete firmado, y también desde una que
+tenía la 1.0.1.
+
+**Lo que cambia en la 1.0.2** es [cómo espera un fotograma](#un-fotograma-esperando-y-ninguno-más), en la SDL3, y eso es lo que se ha vuelto a
+probar, en las dos consolas: abrir el juego ocho veces, salir a la pantalla de inicio y volver seis, y un aviso perdido y un fotograma de más,
+hechos a propósito. También actualizarlo sobre la versión anterior: la partida y los ajustes, iguales byte a byte. Con un mando, todavía no la
+ha jugado nadie. Todo lo que sigue es de la 1.0.0.
 
 **Su programa, contra el de UMVC2.** En el PC, el que sale de la receta y la 0.3.3 oficial recibieron los mismos botones en los mismos
 fotogramas, durante 35 minutos de juego: una pelea, los cuatro luchadores nuevos, los 28 escenarios y dos pasadas de Arcade. Las 81

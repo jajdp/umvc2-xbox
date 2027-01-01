@@ -73,7 +73,8 @@ it may be wrong.
 |---|---|
 | SDL_GPU over Direct3D 12, on an app's window | An app has no desktop window |
 | `d3d12.lib` and `dxgi.lib`, linked | An app can only load by name the libraries that come in its package |
-| Three images in the queue instead of two, one picture waiting at most, and 100 ms of waiting at most | With two, the picture froze ([below](#when-the-console-takes-the-gpu-away)) |
+| Three images in the queue instead of two | With two, the picture froze ([below](#when-the-console-takes-the-gpu-away)) |
+| One picture waiting, and never more | Each one more is seen 17 ms later ([below](#one-picture-waiting-and-no-more)) |
 | It tells the game if the GPU is lost, or if it goes 5 seconds without moving on | So that the game can open again |
 | Locks made with SDL3's own memory | They came from above 4 GB |
 | How many times a second the screen changes | It said 0, and the game did not know what pace to keep |
@@ -124,6 +125,28 @@ There are three defenses:
 | **Waiting for the one before.** Each second the game writes down the time in `umvc2-alive.bin`. If the one before was alive less than 4 seconds ago, it waits for what is left of them before touching the GPU | None on an ordinary start |
 | **Three images** in the queue | With two, it froze in 5 out of 14 updates with the game open. With three, in none out of 26 |
 | **Opening again.** If the GPU is lost, or goes 5 seconds without moving on, the game asks the console to open it again. After three times in a row, the fourth one closes it | Tried on purpose, on both consoles |
+
+## One picture waiting, and no more
+
+Three images in the queue are there to have somewhere to draw, not to wait in line. The console gives a notice each time it takes a
+picture, and the next one waits for it, so that there is never more than one waiting: from reading the controller to the screen it takes
+33 milliseconds, two changes of the screen.
+
+**Up to 1.0.1, if the notice took more than 100 milliseconds, the picture went ahead without it.** The notice came later, and was one too
+many: from then on two pictures waited instead of one, or three, and everything was seen 17 or 33 milliseconds later. It happened on a
+Series S, at times on opening the game and nearly always on coming back from Home.
+
+**Now a picture is not drawn without its notice.** If none comes in a whole second, one goes ahead all the same, in case the notice was
+lost. And if there is still one too many for twenty pictures in a row, the notice that is left over is used up, and the queue goes back to
+one.
+
+Measured on 2027-01-01. What the controller and the television add is not counted:
+
+| From reading the controller to the screen | Series S | Series X |
+|---|---|---|
+| 1.0.1, just opened | 33 ms; in 4 openings out of 8, 49 | 20 to 33 ms |
+| 1.0.1, each time it came back from Home, six in a row | 49, 66, 49, 49, 66 and 49 ms | 33 ms |
+| 1.0.2, just opened, and after the same | 33 ms | 33 ms |
 
 ## The discs
 
@@ -185,7 +208,13 @@ how it was compared with a PC. These are ours:
 
 **The recipe.** On 2026-12-27, the whole guide was followed from an empty folder, copying its commands one by one, up to a match on a
 Series S: downloading, building, packaging, installing it, giving it the two discs, and updating it with a save made on a PC. Only the
-certificate had another name. What is done in the portal was done with the same requests its page sends, not from a browser.
+certificate had another name. What is done in the portal was done with the same requests its page sends, not from a browser. That was with
+1.0.0. On 2027-01-01, with 1.0.2, it was followed again from an empty folder, up to the signed package, and also from one that had 1.0.1.
+
+**What changes in 1.0.2** is [how a picture waits](#one-picture-waiting-and-no-more), in SDL3, and that is what was tried again, on both
+consoles: opening the game eight times, going out to Home and coming back six, and a notice lost and a picture too many, made on purpose. Also
+updating it over the version before: the save and the settings, the same byte for byte. Nobody has played it with a controller yet. Everything
+that follows is from 1.0.0.
 
 **Its program, against UMVC2's own.** On the PC, the one that comes out of the recipe and the official 0.3.3 got the same buttons at the
 same pictures, for 35 minutes of game: a match, the four new fighters, the 28 stages and two goes at Arcade. The 81 screenshots are the

@@ -2,6 +2,31 @@
 
 All notable changes to this recipe. Dates are `YYYY-MM-DD`.
 
+## 1.0.2 — 2027-01-01
+
+Only SDL3 changes. To have it, pull the recipe and build again, as in
+[docs/INSTALL.md](docs/INSTALL.md#9-update-it-or-remove-it): the save, the settings and what it took from the discs stay.
+
+### Fixed
+
+- **On a Series S, everything was seen later at times: from the start, or after coming back from Home.** If the console took more than a
+  tenth of a second to say that it had taken a picture, the next one went ahead without waiting, and stayed in the queue for good. It took 49
+  milliseconds from reading the controller to the screen in 4 openings out of 8, and 49 or 66 after each time it came back from Home. Now a
+  picture is not drawn until the console says so, and it takes 33: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md#one-picture-waiting-and-no-more).
+
+### Changed
+
+- The documentation said that going out to Home always closes the game. It does not, if you come back to it through the console's guide:
+  the match goes on where it was.
+
+### Verified before release
+
+- The guide, from an empty folder, up to the signed package; and updating a folder that had 1.0.1.
+- On both consoles, with a package of our own, from the same SDL3 sources: opening it eight times, going out to Home and coming back six, and a
+  notice lost and a picture too many, made on purpose. It is always back at 33 milliseconds.
+- Updating over the version before, on both: the save and the settings, the same byte for byte.
+- **Not verified:** playing it with a controller in someone's hands, and a screen at 120 Hz.
+
 ## 1.0.1 — 2026-12-27
 
 Only the documentation changes: coming from 1.0.0, there is nothing to do.

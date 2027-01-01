@@ -135,8 +135,9 @@ portal, and the console gets their 340 MB back. What the game took from them sta
 - **Leave Resolution on auto**, in **Option Mode** → **Video**, above all on a Series S: that is how the game lowers the sharpness for a
   second in the biggest combos, and does not lose speed.
 - **Your own music:** in `LocalState\mods\music`, with the names that **Option Mode** → **Music** → **Customize Music** says.
-- **Going out with the Xbox button:** the console closes the game, which is what Developer Mode does. The match you were in is lost; what
-  had been saved is not. The game saves by itself, at the end of each match.
+- **Going out with the Xbox button:** the game waits, and if you come back to it through the guide —the **Xbox** button again, down to the
+  game, and **A**— the match goes on where it was. If you open it again from Dev Home, or open another game in between, the console closes
+  it: the match you were in is lost; what had been saved is not. The game saves by itself, at the end of each match.
 - **Your save** is `LocalState\savegame.bin`, and it is the same file as on a PC: it can be taken from one to the other, with the game
   closed.
 

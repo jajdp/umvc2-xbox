@@ -134,8 +134,9 @@ recupera sus 340 MB. Lo que el juego sacó de ellos se queda, y al actualizarlo 
 - **Deja Resolution en auto**, en **Option Mode** → **Video**, sobre todo en una Series S: así el juego baja la nitidez durante un
   segundo en los combos más grandes, y no pierde velocidad.
 - **Tu propia música:** en `LocalState\mods\music`, con los nombres que dice **Option Mode** → **Music** → **Customize Music**.
-- **Salir con el botón Xbox:** la consola cierra el juego, que es lo que hace el modo desarrollador. Se pierde la pelea en la que
-  estabas; lo que ya se había guardado, no. El juego guarda él solo, al terminar cada pelea.
+- **Salir con el botón Xbox:** el juego espera, y si vuelves a él por la guía —otra vez el botón **Xbox**, bajar hasta el juego y **A**—
+  la pelea sigue donde estaba. Si lo abres otra vez desde Dev Home, o abres otro juego entre medias, la consola lo cierra: se pierde la
+  pelea en la que estabas; lo que ya se había guardado, no. El juego guarda él solo, al terminar cada pelea.
 - **Tu partida** es `LocalState\savegame.bin`, y es el mismo archivo que en un PC: se puede llevar de uno a otro, con el juego cerrado.
 
 ## 9. Actualizarlo o quitarlo

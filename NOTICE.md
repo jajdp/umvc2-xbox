@@ -22,7 +22,7 @@ never travel through here: they go straight from your PC to your console.
 | | Lines | What it is | License |
 |---|---|---|---|
 | `patches/umvc2.patch` | 36 taken away, and 409 around ours, in 18 files | Of [djultra64/UMVC2](https://github.com/djultra64/UMVC2) and of [gibletto/mvc2-naomi-dc](https://github.com/gibletto/mvc2-naomi-dc), which it starts from. The 359 it adds are ours | AGPL-3.0 |
-| `patches/sdl3-uwp.patch` | 19 taken away, and 271 around ours, in 10 files | Of [SDL3](https://github.com/libsdl-org/SDL) and of [XboxEmulationHub/SDL3-UWP](https://github.com/XboxEmulationHub/SDL3-UWP). The 337 it adds are ours, and can be used under the same license | zlib |
+| `patches/sdl3-uwp.patch` | 19 taken away, and 277 around ours, in 10 files | Of [SDL3](https://github.com/libsdl-org/SDL) and of [XboxEmulationHub/SDL3-UWP](https://github.com/XboxEmulationHub/SDL3-UWP). The 393 it adds are ours, and can be used under the same license | zlib |
 | `x64/coro_x32.c` and `x64/glue_mem.c` | 22 and 14 | Of UMVC2's `coro_win32.c` and `divzero_win32.c`, whose place they take | AGPL-3.0 |
 | `tools/construir.py` | — | The list of what is built, and with which options, follows UMVC2's `CMakeLists.txt` | AGPL-3.0 |
 | `patches/LICENSE-SDL3.txt` and `LICENSE` | 18 and 661 | SDL3's license, and the GNU AGPL-3.0, which is UMVC2's and this repository's | — |
